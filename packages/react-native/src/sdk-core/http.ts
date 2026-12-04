@@ -1,4 +1,5 @@
 const DEFAULT_PORTS: Record<string, string> = { http: "80", https: "443" };
+const DEFAULT_TIMEOUT_MS = 30_000;
 
 /**
  * `scheme://host:port` of an http(s) URL, lower-cased with the default port filled in; null for
@@ -6,10 +7,10 @@ const DEFAULT_PORTS: Record<string, string> = { http: "80", https: "443" };
  * gets some parts wrong.
  */
 export const originOf = (url: string | undefined): string | null => {
+  // A browser or OkHttp reads `\` as `/`, so the host would differ from the one matched below.
+  if (url === undefined || /[\\\s]/.test(url)) return null;
   const match =
-    /^(https?):\/\/(?:[^/?#@]*@)?([^/?#:]+)(?::(\d+))?(?:[/?#]|$)/i.exec(
-      url ?? "",
-    );
+    /^(https?):\/\/(?:[^/?#@]*@)?([^/?#:]+)(?::(\d+))?(?:[/?#]|$)/i.exec(url);
   if (!match) return null;
   const scheme = match[1].toLowerCase();
   return `${scheme}://${match[2].toLowerCase()}:${match[3] ?? DEFAULT_PORTS[scheme]}`;
@@ -23,9 +24,10 @@ interface THttpOptions {
 
 /**
  * Answers SDK Core's `http.request` with the `http.response` to send back. Only `appUrl`'s origin
- * is answered; anything else gets `error: "network"` and a warning. `fetch` follows redirects on
- * its own, so an answer that ended on another origin is refused too. Bodies are never logged, and
- * SDK Core owns the timeout.
+ * is answered; anything else gets `error: "network"` and a warning. React Native's `fetch` follows
+ * redirects on its own and ignores `redirect`, so a redirect to another origin is still requested;
+ * only its answer is refused. Bodies are never logged. The request is aborted after SDK Core's
+ * `timeoutMs`, when SDK Core has stopped waiting for it.
  */
 export const answerHttpRequest = async (
   request: Record<string, unknown>,
@@ -50,10 +52,18 @@ export const answerHttpRequest = async (
       if (typeof value === "string") headers[key] = value;
     }
   }
-  const init: RequestInit = { method, headers };
+  const controller = new AbortController();
+  const init: RequestInit = { method, headers, signal: controller.signal };
   if (method === "POST" && typeof request.body === "string") {
     init.body = request.body;
   }
+  const timeoutMs =
+    typeof request.timeoutMs === "number" && request.timeoutMs > 0
+      ? request.timeoutMs
+      : DEFAULT_TIMEOUT_MS;
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
 
   try {
     const response = await fetch(url, init);
@@ -75,5 +85,7 @@ export const answerHttpRequest = async (
   } catch (error) {
     warn(`${method} ${origin} failed: ${String(error)}`);
     return networkError;
+  } finally {
+    clearTimeout(timer);
   }
 };

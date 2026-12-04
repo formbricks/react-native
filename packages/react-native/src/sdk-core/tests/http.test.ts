@@ -45,6 +45,11 @@ describe("originOf()", () => {
       "https://evil.test:443",
     );
   });
+
+  test("refuses a backslash or whitespace, which parsers read differently", () => {
+    expect(originOf("https://evil.test\\@app.formbricks.com/x")).toBeNull();
+    expect(originOf("https://evil.test @app.formbricks.com/x")).toBeNull();
+  });
 });
 
 describe("answerHttpRequest()", () => {
@@ -75,6 +80,7 @@ describe("answerHttpRequest()", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: '{"a":1}',
+        signal: expect.any(AbortSignal),
       },
     );
     expect(warn).not.toHaveBeenCalled();
@@ -160,6 +166,30 @@ describe("answerHttpRequest()", () => {
     expect(fetchFn).toHaveBeenCalledWith(expect.any(String), {
       method: "GET",
       headers: { "content-type": "application/json" },
+      signal: expect.any(AbortSignal),
     });
+  });
+
+  test("aborts the request once SDK Core's timeout passes", async () => {
+    vi.useFakeTimers();
+    const fetchFn = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            reject(new Error("aborted"));
+          });
+        }),
+    );
+    const warn = vi.fn();
+
+    const answer = answerHttpRequest(request({ timeoutMs: 5000 }), {
+      appUrl: "https://app.formbricks.com",
+      fetch: fetchFn,
+      warn,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    await expect(answer).resolves.toMatchObject({ error: "network" });
+    vi.useRealTimers();
   });
 });

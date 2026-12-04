@@ -46,7 +46,7 @@ export function Formbricks({
   return (
     <>
       {engine instanceof WebViewSdkCoreEngine ? (
-        <SdkCoreWebView engine={engine} />
+        <SdkCoreWebView key={engine.key} engine={engine} />
       ) : null}
       {show ? (
         // Fills the parent: a no-overlay survey renders in the host's view tree (not a Modal) and

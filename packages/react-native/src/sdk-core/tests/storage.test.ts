@@ -70,9 +70,15 @@ describe("SdkCoreStorage", () => {
     );
   });
 
-  test("reads nothing when storage cannot be read", async () => {
+  test("reads nothing, and logs it, when storage cannot be read", async () => {
+    const error = vi
+      .spyOn(Logger.getInstance(), "error")
+      .mockImplementation(() => undefined);
     vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error("broken"));
 
     expect(await new SdkCoreStorage().read()).toBeNull();
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("Could not read the SDK state from storage"),
+    );
   });
 });

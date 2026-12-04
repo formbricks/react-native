@@ -237,6 +237,23 @@ describe("SdkCoreShell", () => {
       ]);
     });
 
+    test("end as invalid_input when their arguments can't be sent as JSON", async () => {
+      const { shell, startReady, engine } = setUp();
+      await startReady();
+
+      const bigint = answerOf(shell.call("setAttributes", { n: BigInt(1) }));
+      const track = answerOf(shell.call("track", { code: "a" }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(bigint.answer?.code).toBe("invalid_input");
+      expect(
+        engine()
+          .ofType("command")
+          .map((c) => c.name),
+      ).toEqual(["track"]);
+      expect(track.answer).toBeNull();
+    });
+
     test("ignore an answer for a call SDK Core never got", async () => {
       const { engine, startReady } = setUp();
       await startReady();

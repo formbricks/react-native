@@ -416,13 +416,21 @@ export class SdkCoreShell {
   }
 
   private send(call: TCall): void {
+    let json: string;
+    try {
+      json = JSON.stringify({
+        type: "command",
+        id: call.id,
+        name: call.name,
+        args: call.args,
+      });
+    } catch (error) {
+      // A BigInt or a cycle in the arguments: the call ends here instead of throwing.
+      call.finish({ code: "invalid_input", message: String(error) });
+      return;
+    }
     this.inFlight.set(call.id, call);
-    this.post({
-      type: "command",
-      id: call.id,
-      name: call.name,
-      args: call.args,
-    });
+    this.view.engine?.send(json);
   }
 
   private post(message: Record<string, unknown>): void {

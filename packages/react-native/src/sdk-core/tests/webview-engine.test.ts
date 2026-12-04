@@ -138,6 +138,28 @@ describe("WebViewSdkCoreEngine", () => {
     expect(events.onStarted).not.toHaveBeenCalled();
   });
 
+  test("reports a file that throws while it loads as a failure", () => {
+    const page = fakePage();
+    const engine = new WebViewSdkCoreEngine();
+    const events = listener();
+    engine.start("throw new Error('no API');", events);
+    engine.attach(page.webView);
+    engine.onPageLoaded();
+
+    for (const frame of page.frames.splice(0)) engine.handleFrame(frame);
+
+    expect(events.onFailure).toHaveBeenCalledWith(
+      expect.stringContaining("no API"),
+    );
+    expect(events.onStarted).not.toHaveBeenCalled();
+  });
+
+  test("each engine has its own key, so each gets a fresh page", () => {
+    expect(new WebViewSdkCoreEngine().key).not.toBe(
+      new WebViewSdkCoreEngine().key,
+    );
+  });
+
   test("sends nothing before SDK Core started, and nothing reaches the listener after close", () => {
     const page = fakePage();
     const engine = new WebViewSdkCoreEngine();

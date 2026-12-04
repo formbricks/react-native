@@ -4,6 +4,7 @@ import type { TEngineListener, TSdkCoreEngine } from "@/sdk-core/shell";
 export const SDK_CORE_PAGE = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'"></head><body></body></html>`;
 
 const DELIVER = "__formbricksSdkCoreDeliver";
+let nextKey = 0;
 
 /** What the engine needs from the WebView: its `ref`. */
 export interface TInjectable {
@@ -26,9 +27,9 @@ const script = (code: string): string => `(function () {
     if (!core) { return; }
     try { core.receive(frame); } catch (error) { post("e" + describe(error)); }
   } });
+  try {
 ${code}
 ;
-  try {
     var api = globalThis.formbricksSdkCore;
     if (!api || typeof api.createSdkCore !== "function") {
       throw new Error("the file does not define formbricksSdkCore.createSdkCore");
@@ -50,12 +51,19 @@ true;`;
  * app-wide (cache, cookies, storage) is touched.
  */
 export class WebViewSdkCoreEngine implements TSdkCoreEngine {
+  /** A React key: each engine needs a fresh page, since a page runs only one copy. */
+  readonly key: number;
   private code = "";
   private listener: TEngineListener | null = null;
   private webView: TInjectable | null = null;
   private pageLoaded = false;
   private injected = false;
   private started = false;
+
+  constructor() {
+    nextKey += 1;
+    this.key = nextKey;
+  }
 
   start(code: string, listener: TEngineListener): void {
     this.code = code;

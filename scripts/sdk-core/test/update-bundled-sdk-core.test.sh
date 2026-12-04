@@ -86,6 +86,9 @@ check "the written copy passes --check" pass "$(BUNDLED_DIR="$work/out" "$script
 serve "$manifest" "$work/server/core.cjs" "/js/sdk/core.cjs" "" "https://app.formbricks.test/js/sdk/core.cjs"
 check "resolves a root-relative url" pass "$(run "$manifest")"
 
+serve "$manifest" "$work/server/core.cjs" "?copy=1" "" "$manifest?copy=1"
+check "resolves a query-only url against the manifest itself" pass "$(run "$manifest")"
+
 serve "$manifest" "$work/server/core.cjs" "mobile.umd.cjs?v=${core_sha:0:12}" "$(printf 'a%.0s' {1..64})" "$file_url"
 check "a hash mismatch fails" fail "$(run "$manifest")"
 check "a hash mismatch writes nothing" no "$([[ -e "$work/out" ]] && echo yes || echo no)"

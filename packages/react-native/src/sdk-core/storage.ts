@@ -17,7 +17,10 @@ export class SdkCoreStorage {
     await this.writes;
     try {
       this.known = await AsyncStorage.getItem(STORAGE_KEY);
-    } catch {
+    } catch (error: unknown) {
+      Logger.getInstance().error(
+        `Could not read the SDK state from storage: ${String(error)}`,
+      );
       this.known = null;
     }
     return this.known;

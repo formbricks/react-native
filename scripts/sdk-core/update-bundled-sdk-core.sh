@@ -43,6 +43,7 @@ resolve() {
     *://*) echo "$ref" ;;
     //*) echo "${base%%://*}:$ref" ;;
     /*) echo "$(origin_of "$base")$ref" ;;
+    \?*) echo "$base$ref" ;;
     *) echo "${base%/*}/$ref" ;;
   esac
 }

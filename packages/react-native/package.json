@@ -41,7 +41,7 @@
     "build:dev": "rimraf dist dist-conformance build && tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && vite build --mode dev && vite build --mode conformance && pnpm run build:dts",
     "build:dts": "api-extractor run --local && node -e \"require('node:fs').copyFileSync('dist/index.d.ts','dist/index.d.cts')\"",
     "lint": "biome check .",
-    "dev": "vite build --watch --mode dev",
+    "dev": "vite build --mode conformance && vite build --watch --mode dev",
     "clean": "rimraf .turbo node_modules dist dist-conformance build",
     "check-types": "tsc -p tsconfig.json --noEmit",
     "api:check": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && api-extractor run",

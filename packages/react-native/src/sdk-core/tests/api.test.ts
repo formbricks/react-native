@@ -68,6 +68,19 @@ describe("the public API", () => {
     ]);
   });
 
+  test("an invalid Date is skipped and logged, never thrown", async () => {
+    await expect(
+      setAttributes({ plan: "pro", signedUp: new Date("nope") }),
+    ).resolves.toBeUndefined();
+
+    expect(call.mock.calls).toEqual([
+      ["setAttributes", { attributes: { plan: "pro" } }],
+    ]);
+    expect(Logger.getInstance().error).toHaveBeenCalledWith(
+      expect.stringContaining('"signedUp" is an invalid Date'),
+    );
+  });
+
   test("a failed command never rejects, and is only a debug line because SDK Core logs it", async () => {
     call.mockResolvedValueOnce({ code: "network_error", message: "offline" });
     call.mockResolvedValueOnce({
@@ -198,7 +211,13 @@ describe("the public API", () => {
       await setUserId("u3");
       expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({});
 
+      // SDK Core ignores a user ID over 255 characters and keeps its data, so this copy does too.
       setEmbeddedData({ plan: "pro" });
+      await setUserId("x".repeat(256));
+      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({
+        plan: "pro",
+      });
+
       vi.spyOn(sdkCoreStorage, "latest").mockReturnValue("not json");
       await setUserId("u4");
       await logout();

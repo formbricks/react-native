@@ -3,6 +3,7 @@ import {
   setAppearance as setAppearanceState,
   type TAppearance,
 } from "@/lib/common/appearance";
+import { Logger } from "@/lib/common/logger";
 import {
   EmbeddedDataStore,
   type TEmbeddedDataInput,
@@ -10,15 +11,27 @@ import {
 import { runCommand, savedUserId } from "@/sdk-core/commands";
 import { sdkCore } from "@/sdk-core/sdk-core";
 
+// SDK Core ignores a longer user ID, and keeps its Embedded Data.
+const MAX_USER_ID_LENGTH = 255;
+
+// An invalid Date is skipped, as `setEmbeddedData` does: `toISOString()` would throw.
 const toJsonAttributes = (
   attributes: Record<string, string | number | Date>,
-): Record<string, string | number> =>
-  Object.fromEntries(
-    Object.entries(attributes).map(([key, value]) => [
-      key,
-      value instanceof Date ? value.toISOString() : value,
-    ]),
-  );
+): Record<string, string | number> => {
+  const json: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(attributes)) {
+    if (!(value instanceof Date)) {
+      json[key] = value;
+    } else if (Number.isNaN(value.getTime())) {
+      Logger.getInstance().error(
+        `setAttributes: "${key}" is an invalid Date — the key was skipped`,
+      );
+    } else {
+      json[key] = value.toISOString();
+    }
+  }
+  return json;
+};
 
 export const track = async (name: string): Promise<void> => {
   await runCommand("track", { code: name });
@@ -27,7 +40,7 @@ export const track = async (name: string): Promise<void> => {
 export const setUserId = async (userId: string): Promise<void> => {
   // SDK Core clears Embedded Data when the user changes, and so must the copy kept here.
   const current = savedUserId();
-  if (current && current !== userId) {
+  if (current && current !== userId && userId.length <= MAX_USER_ID_LENGTH) {
     EmbeddedDataStore.getInstance().clearEmbeddedData();
   }
   await runCommand("setUserId", { userId });
