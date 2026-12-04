@@ -25,7 +25,7 @@ Run commands from the repository root unless package-scoped work is needed.
 - `pnpm package-check`: after a build, run publint, attw, and install the `npm pack` tarball into a scratch consumer.
 - `pnpm --filter playground ios` / `pnpm --filter playground android`: launch the Expo playground on a device target.
 - `e2e/react-native/run-sdk-core.sh android|ios`: run SDK Core's conformance script in the SDK's real hidden WebView, on the playground `e2e/react-native/run-journey.sh <platform> build` built.
-- `scripts/sdk-core/update-bundled-sdk-core.sh [--check]`: update the bundled SDK Core from a server's manifest, or check it against its recorded sha256.
+- `scripts/sdk-core/update-bundled-sdk-core.sh --commit <sha> [manifest-url]` / `--check`: update the bundled SDK Core from a server's manifest, checked against the formbricks/formbricks commit that records it; or check it against its recorded sha256 and commit.
 
 ## Coding Style & Naming Conventions
 Use TypeScript with strict compiler settings. Biome is the formatter and linter; run `pnpm format` before large refactors. The repo uses spaces for indentation, double quotes, and semicolons.

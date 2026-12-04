@@ -36,7 +36,7 @@ Terms the React Native SDK (`packages/react-native`) uses, grouped by area. Use 
 - **Shell**: this SDK's own part (`src/sdk-core/`): it runs SDK Core and does only what SDK Core asks: store a string, make an HTTP call to the app URL's origin, show a survey, write a log line.
 - **Engine**: where SDK Core runs: a hidden 0×0 WebView inside `<Formbricks />`, on a blank page with the CSP `default-src 'none'`. Each mount starts SDK Core afresh from the saved data.
 - **Bridge contract**: the JSON messages SDK Core and the shell send each other (`start`, `command`, `http.request`, `survey.show`, …).
-- **Bundled copy**: the SDK Core file shipped inside this SDK (`packages/react-native/assets/sdk-core/mobile.umd.cjs`), with the `{version, sha256}` it was published with. `scripts/sdk-core/update-bundled-sdk-core.sh` updates it and CI checks it.
+- **Bundled copy**: the SDK Core file shipped inside this SDK (`packages/react-native/assets/sdk-core/mobile.umd.cjs`), with the `{version, sha256}` it was published with and the formbricks/formbricks `commit` that records the same copy. `scripts/sdk-core/update-bundled-sdk-core.sh` updates it and CI checks it.
 - **Manifest**: the server's list of SDK Core copies, with version and SHA-256 (`<appUrl>/js/sdk/mobile.json`). A server from before 6.3 has none.
 - **Stored copy**: the last downloaded SDK Core file that passed the hash check, kept in AsyncStorage per app URL.
 - **Loader**: the part of the shell that picks, downloads and checks SDK Core copies (`src/sdk-core/loader.ts`). Anything it can't use falls back to the bundled copy.

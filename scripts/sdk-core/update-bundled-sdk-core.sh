@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # The bundled SDK Core: the copy that ships inside the SDK and runs whenever no downloaded copy can
 # (spec section 5). It lives in packages/react-native/assets/sdk-core as mobile.umd.cjs, next to the
-# {version, sha256} it was published with in mobile-build.json.
+# {version, sha256, commit} it was published with in mobile-build.json. `commit` is the
+# formbricks/formbricks commit whose packages/sdk-core/mobile-build.json records the same version and
+# sha256, so a reviewer can trace the file to its source.
 #
-#   scripts/sdk-core/update-bundled-sdk-core.sh [manifest-url]
+#   scripts/sdk-core/update-bundled-sdk-core.sh --commit <40-hex commit> [manifest-url]
 #     Reads a server's manifest (Formbricks Cloud's by default), downloads the copy it names for this
-#     shell's protocol, checks its SHA-256 and writes the file and its {version, sha256}. Nothing is
-#     written unless the hash matches. Commit both files together.
+#     shell's protocol, checks its SHA-256, checks that the commit records the same copy, and writes
+#     the file and its {version, sha256, commit}. Nothing is written unless every check passes.
+#     Commit both files together.
 #
 #   scripts/sdk-core/update-bundled-sdk-core.sh --check
-#     Fails unless the committed file matches its recorded sha256. CI's unit-tests job runs it.
+#     Fails unless the committed file matches its recorded sha256 and the recorded commit records the
+#     same copy. CI's unit-tests job runs it.
 #
 # Env: BUNDLED_DIR (default: the SDK's assets/sdk-core folder), PROTOCOL (default 1, this shell's protocol),
 #      CURL (default curl; tests swap in a fake server).
@@ -21,6 +25,7 @@ bundled_dir="${BUNDLED_DIR:-$here/../../packages/react-native/assets/sdk-core}"
 protocol="${PROTOCOL:-1}"
 curl_cmd="${CURL:-curl}"
 cloud_manifest="https://app.formbricks.com/js/sdk/mobile.json"
+source_repo="https://raw.githubusercontent.com/formbricks/formbricks"
 
 die() {
   echo "error: $*" >&2
@@ -61,24 +66,50 @@ fetch() {
   fi
 }
 
+new_work_dir() {
+  work="$(mktemp -d)"
+  # shellcheck disable=SC2064 # expand now: the trap runs after the calling function returns.
+  trap "rm -rf -- '$work'" EXIT
+}
+
+valid_commit() {
+  [[ "$1" =~ ^[0-9a-f]{40}$ ]] || die "the commit must be 40 lower-case hex characters: ${1:-none}"
+}
+
+# Fails unless formbricks/formbricks at commit $1 records SDK Core version $2 with sha256 $3.
+check_commit() {
+  local commit="$1" version="$2" sha256="$3" source_version source_sha256
+  valid_commit "$commit"
+  fetch "$source_repo/$commit/packages/sdk-core/mobile-build.json" "$work/source.json" \
+    || die "could not read packages/sdk-core/mobile-build.json at commit $commit"
+  source_version="$(jq -er '.version' "$work/source.json")" || die "commit $commit records no version"
+  source_sha256="$(jq -er '.sha256' "$work/source.json" | tr '[:upper:]' '[:lower:]')" \
+    || die "commit $commit records no sha256"
+  [[ "$source_version" == "$version" && "$source_sha256" == "$sha256" ]] \
+    || die "commit $commit records SDK Core $source_version ($source_sha256), not $version ($sha256)"
+}
+
 check() {
-  local recorded actual version
+  local recorded actual version commit work
   recorded="$(jq -er '.sha256' "$bundled_dir/mobile-build.json")"
   version="$(jq -er '.version' "$bundled_dir/mobile-build.json")"
+  commit="$(jq -r '.commit // ""' "$bundled_dir/mobile-build.json")"
   actual="$(sha256_of "$bundled_dir/mobile.umd.cjs")"
   if [[ "$recorded" != "$actual" ]]; then
     die "the bundled SDK Core does not match mobile-build.json: recorded $recorded, file is $actual." \
       "Run scripts/sdk-core/update-bundled-sdk-core.sh and commit both files."
   fi
-  echo "The bundled SDK Core $version matches its recorded sha256."
+  new_work_dir
+  check_commit "$commit" "$version" "$recorded"
+  echo "The bundled SDK Core $version matches its recorded sha256 and commit $commit."
 }
 
 update() {
-  local manifest_url="$1" work copy version sha256 url file_url actual
+  local manifest_url="$1" commit="$2" work copy version sha256 url file_url actual
+  [[ -n "$commit" ]] || die "--commit <40-hex formbricks/formbricks commit> is required"
+  valid_commit "$commit"
   [[ "$manifest_url" == https://* ]] || die "the manifest URL must be https: $manifest_url"
-  work="$(mktemp -d)"
-  # shellcheck disable=SC2064 # expand now: the trap runs after this function returns.
-  trap "rm -rf -- '$work'" EXIT
+  new_work_dir
 
   fetch "$manifest_url" "$work/manifest.json" || die "could not read the manifest at $manifest_url"
   copy="$(jq -ec --argjson protocol "$protocol" \
@@ -97,16 +128,34 @@ update() {
   actual="$(sha256_of "$work/mobile.umd.cjs")"
   [[ "$actual" == "$sha256" ]] \
     || die "SDK Core $version failed the hash check: the manifest says $sha256, the download is $actual"
+  check_commit "$commit" "$version" "$sha256"
 
-  jq -n --arg version "$version" --arg sha256 "$sha256" '{version: $version, sha256: $sha256}' \
-    >"$work/mobile-build.json"
+  jq -n --arg version "$version" --arg sha256 "$sha256" --arg commit "$commit" \
+    '{version: $version, sha256: $sha256, commit: $commit}' >"$work/mobile-build.json"
   mkdir -p "$bundled_dir"
   cp "$work/mobile.umd.cjs" "$work/mobile-build.json" "$bundled_dir/"
   echo "Bundled SDK Core $version ($sha256) from $file_url"
 }
 
-case "${1:-}" in
-  --check) check ;;
-  -h | --help) sed -n '2,17p' "$0" ;;
-  *) update "${1:-$cloud_manifest}" ;;
+mode=update
+commit=""
+manifest_url="$cloud_manifest"
+while (($#)); do
+  case "$1" in
+    --check) mode=check ;;
+    --commit)
+      [[ $# -ge 2 ]] || die "--commit needs a value"
+      commit="$2"
+      shift
+      ;;
+    -h | --help) mode=help ;;
+    *) manifest_url="$1" ;;
+  esac
+  shift
+done
+
+case "$mode" in
+  check) check ;;
+  help) sed -n '2,20p' "$0" ;;
+  *) update "$manifest_url" "$commit" ;;
 esac
