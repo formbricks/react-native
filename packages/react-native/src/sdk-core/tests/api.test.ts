@@ -66,7 +66,7 @@ describe("the public API", () => {
     ]);
   });
 
-  test("a failed command is logged as before, and never rejects", async () => {
+  test("a failed command never rejects, and is only a debug line because SDK Core logs it", async () => {
     call.mockResolvedValueOnce({ code: "network_error", message: "offline" });
     call.mockResolvedValueOnce({
       code: "invalid_input",
@@ -80,22 +80,22 @@ describe("the public API", () => {
     await setLanguage("de");
     await logout();
 
-    expect(globalError.mock.calls).toEqual([
+    expect(globalError).not.toHaveBeenCalled();
+    const failed = vi
+      .mocked(Logger.getInstance().debug)
+      .mock.calls.filter(([line]) => String(line).includes(" failed: "));
+    expect(failed).toEqual([
       [
-        "🧱 Formbricks - Global error: ",
-        { code: "network_error", message: "offline", status: 0 },
+        `setUserId failed: ${JSON.stringify({ code: "network_error", message: "offline", status: 0 })}`,
       ],
       [
-        "🧱 Formbricks - Global error: ",
-        { code: "invalid_code", message: "no such code" },
+        `track failed: ${JSON.stringify({ code: "invalid_code", message: "no such code" })}`,
       ],
       [
-        "🧱 Formbricks - Global error: ",
-        { code: "forbidden", message: "no", status: 403 },
+        `setLanguage failed: ${JSON.stringify({ code: "forbidden", message: "no", status: 403 })}`,
       ],
       [
-        "🧱 Formbricks - Global error: ",
-        { code: "bad_request", message: "new", status: 400 },
+        `logout failed: ${JSON.stringify({ code: "bad_request", message: "new", status: 400 })}`,
       ],
     ]);
   });
@@ -105,10 +105,9 @@ describe("the public API", () => {
 
     await setUserId("");
 
-    expect(globalError).toHaveBeenCalledWith("🧱 Formbricks - Global error: ", {
-      code: "missing_field",
-      field: "setUserId",
-    });
+    expect(Logger.getInstance().debug).toHaveBeenCalledWith(
+      `setUserId failed: ${JSON.stringify({ code: "missing_field", field: "setUserId" })}`,
+    );
   });
 
   test("a call that ran before setup is skipped quietly, as before", async () => {

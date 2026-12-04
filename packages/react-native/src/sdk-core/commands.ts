@@ -37,7 +37,8 @@ const toSdkError = (command: string, answer: TAnswer): TSdkError => {
 
 /**
  * Runs one command and resolves once SDK Core has finished it. As before, the public methods never
- * reject: a failure is logged, and a call made before setup is skipped quietly.
+ * reject. SDK Core logs a failure itself (`Global error: …`), so here it is only a debug line, and a
+ * call made before setup is skipped quietly.
  */
 export const runCommand = async (
   name: string,
@@ -50,8 +51,7 @@ export const runCommand = async (
     Logger.getInstance().debug(`${name} skipped: ${answer.message}`);
     return;
   }
-  // eslint-disable-next-line no-console -- the same line the command queue always logged
-  console.error("🧱 Formbricks - Global error: ", error);
+  Logger.getInstance().debug(`${name} failed: ${JSON.stringify(error)}`);
 };
 
 /** The user ID in SDK Core's saved data (spec section 4's storage shape), if any. */
