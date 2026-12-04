@@ -555,6 +555,75 @@ describe("SdkCoreShell", () => {
       ]);
     });
 
+    test("a setup with another app URL keeps HTTP calls and surveys on the first one while SDK Core runs", async () => {
+      const { shell, fetch, mount, engine } = setUp();
+      fetch.mockResolvedValue({
+        status: 200,
+        url: `${APP_URL}/x`,
+        headers: new Headers(),
+        text: () => Promise.resolve("{}"),
+      });
+      await mount();
+      // A second <Formbricks /> with another app URL, while the first copy is still loading.
+      shell.appUrl = "https://other.formbricks.test";
+      engine().listener?.onCodeWillRun();
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+      engine().reply({ type: "ready", protocol: 1, coreVersion: "0.0.1" });
+
+      engine().reply({
+        type: "http.request",
+        id: "h1",
+        method: "GET",
+        url: `${APP_URL}/x`,
+        headers: {},
+        timeoutMs: 10_000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      engine().reply({
+        type: "survey.show",
+        id: "show-1",
+        props: { appUrl: APP_URL, survey: { id: "s1" } },
+      });
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(engine().ofType("http.response")).toMatchObject([
+        { id: "h1", status: 200 },
+      ]);
+      expect(shell.getView().show?.id).toBe("show-1");
+    });
+
+    test("a new app URL is taken when SDK Core starts again", async () => {
+      const other = "https://other.formbricks.test";
+      const { shell, fetch, loader, startReady } = setUp();
+      fetch.mockResolvedValue({
+        status: 200,
+        url: `${other}/x`,
+        headers: new Headers(),
+        text: () => Promise.resolve("{}"),
+      });
+      await startReady();
+      shell.appUrl = other;
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      const engine = await startReady();
+
+      engine.reply({
+        type: "http.request",
+        id: "h1",
+        method: "GET",
+        url: `${other}/x`,
+        headers: {},
+        timeoutMs: 10_000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(loader.pickCopy).toHaveBeenLastCalledWith(other);
+      expect(engine.ofType("http.response")).toMatchObject([
+        { id: "h1", status: 200 },
+      ]);
+    });
+
     test("log lines go out at their level", async () => {
       const { startReady } = setUp();
       const engine = await startReady();

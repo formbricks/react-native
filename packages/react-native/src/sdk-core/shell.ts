@@ -114,8 +114,12 @@ type TState = "idle" | "loading" | "ready" | "broken";
  *   again.
  */
 export class SdkCoreShell {
-  /** The app URL `setup` was given: HTTP calls and the renderer are allowed on its origin only. */
+  /** The app URL the latest `setup` was given. The next start of SDK Core takes it. */
   appUrl: string | undefined;
+  // The app URL this run of SDK Core started with: HTTP calls and the renderer are allowed on its
+  // origin only. A later `setup` with another one doesn't move it, since SDK Core refuses that setup
+  // and keeps talking to the first server.
+  private runAppUrl: string | undefined;
 
   private state: TState = "idle";
   private readonly hosts: object[] = [];
@@ -252,10 +256,11 @@ export class SdkCoreShell {
   private load(): void {
     this.tearDown();
     this.state = "loading";
+    this.runAppUrl = this.appUrl;
     const generation = this.generation;
     const { loader } = this.options;
     void loader
-      .pickCopy(this.appUrl)
+      .pickCopy(this.runAppUrl)
       .catch(() => loader.bundledCopy())
       .then((source) => {
         if (generation === this.generation) this.run(source);
@@ -517,7 +522,7 @@ export class SdkCoreShell {
   private answerHttp(request: Record<string, unknown>): void {
     const generation = this.generation;
     void answerHttpRequest(request, {
-      appUrl: this.appUrl,
+      appUrl: this.runAppUrl,
       fetch: this.options.fetch,
       warn: (message) => {
         this.logger.warn(message);
@@ -561,7 +566,8 @@ export class SdkCoreShell {
       failure = "survey.show carried no props";
     } else if (
       originOf((props as { appUrl?: string }).appUrl) === null ||
-      originOf((props as { appUrl?: string }).appUrl) !== originOf(this.appUrl)
+      originOf((props as { appUrl?: string }).appUrl) !==
+        originOf(this.runAppUrl)
     ) {
       // The page loads the renderer from this appUrl, so it must stay on the app URL's origin.
       failure = "the survey's appUrl is not on the app URL's origin";
