@@ -89,14 +89,14 @@ async function syncUserStateIfExpired(
   configInput: { appUrl: string; workspaceId: string },
   logger: ReturnType<typeof Logger.getInstance>,
   existingConfig?: TConfig,
-): Promise<Result<TUserState, NetworkError>> {
+): Promise<TUserState> {
   const userState = existingConfig?.user;
   if (userState && !userState.expiresAt) {
-    return ok(userState);
+    return userState;
   }
 
   if (userState?.expiresAt && !isNowExpired(userState.expiresAt)) {
-    return ok(userState);
+    return userState;
   }
 
   logger.debug("Person state expired. Syncing.");
@@ -110,24 +110,20 @@ async function syncUserStateIfExpired(
       },
     });
     if (updatesResponse.ok) {
-      return ok(updatesResponse.data.state);
+      return updatesResponse.data.state;
     }
 
     logger.error(
       `Error updating user state: ${updatesResponse.error.code} - ${updatesResponse.error.responseMessage ?? ""}`,
     );
-    return err({
-      code: "network_error",
-      message: "Error updating user state",
-      status: 500,
-      url: new URL(
-        `${configInput.appUrl}/api/v2/client/${configInput.workspaceId}/user`,
-      ),
-      responseMessage: "Unknown error",
-    } as const);
+    // A failed sync must not stop setup: keep the saved user and try again in 30 minutes.
+    return {
+      ...userState,
+      expiresAt: new Date(Date.now() + 30 * 60000),
+    };
   }
 
-  return ok(DEFAULT_USER_STATE_NO_USER_ID);
+  return DEFAULT_USER_STATE_NO_USER_ID;
 }
 
 // Helper: Update app config with synced states
@@ -313,7 +309,6 @@ export const setup = async (
   if (shouldSyncConfig(existingConfig, resolvedInput)) {
     logger.debug("Configuration fits setup parameters.");
     let workspace: TWorkspaceState | undefined;
-    let userState: TUserState | undefined;
 
     try {
       const workspaceResult = await syncWorkspaceStateIfExpired(
@@ -328,17 +323,11 @@ export const setup = async (
         return err(workspaceResult.error);
       }
 
-      const userStateResult = await syncUserStateIfExpired(
+      const userState = await syncUserStateIfExpired(
         resolvedInput,
         logger,
         existingConfig,
       );
-
-      if (userStateResult.ok) {
-        userState = userStateResult.data;
-      } else {
-        return err(userStateResult.error);
-      }
 
       updateAppConfigWithSyncedStates(
         appConfig,

@@ -9,6 +9,7 @@ import {
   test,
   vi,
 } from "vitest";
+import { CommandQueue } from "@/lib/common/command-queue";
 import { RN_ASYNC_STORAGE_KEY, RNConfig } from "@/lib/common/config";
 import {
   addCleanupEventListeners,
@@ -25,9 +26,13 @@ import {
 } from "@/lib/common/setup";
 import type * as CommonUtilsModule from "@/lib/common/utils";
 import { filterSurveys, isNowExpired } from "@/lib/common/utils";
+import { trackAction } from "@/lib/survey/action";
+import { SurveyStore } from "@/lib/survey/store";
 import { DEFAULT_USER_STATE_NO_USER_ID } from "@/lib/user/state";
 import { sendUpdatesToBackend } from "@/lib/user/update";
 import { fetchWorkspaceState } from "@/lib/workspace/state";
+import type { TUserState, TWorkspaceState } from "@/types/config";
+import type { TSurvey } from "@/types/survey";
 
 // 1) Mock AsyncStorage
 vi.mock("@react-native-async-storage/async-storage", () => ({
@@ -86,6 +91,11 @@ vi.mock("@/lib/common/utils", async () => {
 // 7) Mock user/update
 vi.mock("@/lib/user/update", () => ({
   sendUpdatesToBackend: vi.fn(),
+}));
+
+// 8) Mock netinfo, which the survey action module imports
+vi.mock("@react-native-community/netinfo", () => ({
+  fetch: vi.fn(),
 }));
 
 describe("setup.ts", () => {
@@ -468,57 +478,84 @@ describe("setup.ts", () => {
       expect(sendUpdatesToBackend).not.toHaveBeenCalled();
     });
 
-    test("returns an error when user sync fails", async () => {
-      const mockConfig = {
-        get: vi.fn().mockReturnValue({
+    test("finishes setup with the saved user when the user sync fails, so track can show a survey", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const now = new Date("2026-01-01T12:00:00Z");
+        vi.setSystemTime(now);
+
+        const survey = {
+          id: "survey_1",
+          displayPercentage: null,
+          triggers: [{ actionClass: { name: "checkout" } }],
+        } as unknown as TSurvey;
+        const savedUser: TUserState = {
+          data: {
+            userId: "user_abc",
+            contactId: "contact_abc",
+            segments: ["segment_1"],
+            displays: [],
+            responses: [],
+            lastDisplayAt: null,
+          },
+          expiresAt: new Date(now.getTime() - 5000),
+        };
+        let storedConfig = {
           workspaceId: "env_123",
           appUrl: "https://my.url",
           workspace: {
-            data: { surveys: [] },
-            expiresAt: new Date(Date.now() + 60_000),
+            data: { surveys: [survey], actionClasses: [] },
+            expiresAt: new Date(now.getTime() + 60_000),
           },
-          user: {
-            data: {
-              userId: "user_abc",
-              contactId: null,
-              segments: [],
-              displays: [],
-              responses: [],
-              lastDisplayAt: null,
-            },
-            expiresAt: new Date(Date.now() - 5000),
-          },
+          user: savedUser,
           filteredSurveys: [],
           status: { value: "success", expiresAt: null },
-        }),
-        update: vi.fn(),
-      };
+        };
+        const mockConfig = {
+          get: vi.fn(() => storedConfig),
+          update: vi.fn((next: typeof storedConfig) => {
+            storedConfig = next;
+          }),
+        };
 
-      getInstanceConfigMock.mockReturnValue(
-        mockConfig as unknown as Promise<RNConfig>,
-      );
-      (isNowExpired as unknown as Mock)
-        .mockReturnValueOnce(false)
-        .mockReturnValueOnce(true);
-      (sendUpdatesToBackend as unknown as Mock).mockResolvedValueOnce({
-        ok: false,
-        error: {
-          code: "network_error",
-          message: "User sync failed",
-        },
-      });
-
-      const result = await setup({
-        environmentId: "env_123",
-        appUrl: "https://my.url",
-      });
-
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.error.code).toBe("network_error");
-        expect("message" in result.error && result.error.message).toBe(
-          "Error updating user state",
+        getInstanceConfigMock.mockReturnValue(
+          mockConfig as unknown as Promise<RNConfig>,
         );
+        const actual =
+          await vi.importActual<typeof CommonUtilsModule>("@/lib/common/utils");
+        (isNowExpired as unknown as Mock).mockImplementation(
+          actual.isNowExpired,
+        );
+        (filterSurveys as unknown as Mock).mockImplementation(
+          (workspace: TWorkspaceState) => workspace.data.surveys,
+        );
+        (sendUpdatesToBackend as unknown as Mock).mockResolvedValueOnce({
+          ok: false,
+          error: { code: "network_error", message: "User sync failed" },
+        });
+
+        const result = await setup({
+          workspaceId: "env_123",
+          appUrl: "https://my.url",
+        });
+
+        expect(result.ok).toBe(true);
+        expect(sendUpdatesToBackend).toHaveBeenCalledTimes(1);
+        // The saved user is kept and its expiry is pushed 30 min ahead.
+        expect(storedConfig.user).toEqual({
+          data: savedUser.data,
+          expiresAt: new Date(now.getTime() + 30 * 60_000),
+        });
+
+        const queue = new CommandQueue();
+        queue.add(trackAction, true, "checkout");
+        await queue.wait();
+
+        expect(SurveyStore.getInstance().getSurvey()).toBe(survey);
+      } finally {
+        SurveyStore.getInstance().resetSurvey();
+        (isNowExpired as unknown as Mock).mockReset();
+        vi.useRealTimers();
       }
     });
 
