@@ -122,6 +122,7 @@ export function SurveyWebView({
   const webView = (
     <WebView
       ref={webViewRef}
+      testID="formbricks-survey-webview"
       originWhitelist={["https://*", "http://*"]}
       source={{
         html: renderHtml({

@@ -15,8 +15,12 @@ export interface TBadCopy {
 }
 
 /** The app URL without trailing slashes, so `https://x.test` and `https://x.test/` share a copy. */
-export const normalizedAppUrl = (appUrl: string): string =>
-  appUrl.replace(/\/+$/, "");
+export const normalizedAppUrl = (appUrl: string): string => {
+  // A loop, not `/\/+$/`: that pattern backtracks badly on a string with many slashes.
+  let end = appUrl.length;
+  while (end > 0 && appUrl[end - 1] === "/") end--;
+  return appUrl.slice(0, end);
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
