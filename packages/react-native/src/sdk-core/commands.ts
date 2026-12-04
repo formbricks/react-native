@@ -44,7 +44,14 @@ export const runCommand = async (
   name: string,
   args: unknown,
 ): Promise<void> => {
-  const answer = await sdkCore.call(name, args);
+  let answer: TAnswer;
+  try {
+    answer = await sdkCore.call(name, args);
+  } catch (error) {
+    // Sending to the WebView threw. Callers often drop the promise, so it must not reject.
+    Logger.getInstance().debug(`${name} failed: ${String(error)}`);
+    return;
+  }
   if (answer.code === null) return;
   const error = toSdkError(name, answer);
   if (error.code === "not_setup") {

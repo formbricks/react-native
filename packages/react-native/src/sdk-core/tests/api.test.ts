@@ -115,6 +115,16 @@ describe("the public API", () => {
     ]);
   });
 
+  test("a call that throws is logged, never rejected", async () => {
+    call.mockRejectedValueOnce(new Error("the WebView is gone"));
+
+    await expect(track("clicked")).resolves.toBeUndefined();
+
+    expect(Logger.getInstance().debug).toHaveBeenCalledWith(
+      "track failed: Error: the WebView is gone",
+    );
+  });
+
   test("invalid input to anything but track is a missing field", async () => {
     call.mockResolvedValueOnce({ code: "invalid_input", message: "empty" });
 
