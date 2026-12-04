@@ -223,5 +223,27 @@ describe("the public API", () => {
       await logout();
       expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({});
     });
+
+    test("on a cold start, a user change still clears it: the saved user is read first", async () => {
+      // Fresh modules, so nothing has been read from storage yet.
+      const storage = (
+        await import("@react-native-async-storage/async-storage")
+      ).default;
+      const api = await import("@/index");
+      const { sdkCore: freshSdkCore } = await import("@/sdk-core/sdk-core");
+      const { EmbeddedDataStore: FreshStore } = await import(
+        "@/lib/survey/embedded-data"
+      );
+      vi.spyOn(freshSdkCore, "call").mockResolvedValue(OK);
+      vi.spyOn(freshSdkCore, "isReady").mockReturnValue(false);
+      vi.mocked(storage.getItem).mockResolvedValue(
+        JSON.stringify({ user: { data: { userId: "u1" } } }),
+      );
+
+      api.setEmbeddedData({ plan: "pro" });
+      await api.setUserId("u2");
+
+      expect(FreshStore.getInstance().getSnapshot()).toEqual({});
+    });
   });
 });

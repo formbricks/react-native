@@ -9,7 +9,7 @@ import {
   type TEmbeddedDataInput,
 } from "@/lib/survey/embedded-data";
 import { runCommand, savedUserId } from "@/sdk-core/commands";
-import { sdkCore } from "@/sdk-core/sdk-core";
+import { sdkCore, sdkCoreStorage } from "@/sdk-core/sdk-core";
 
 // SDK Core ignores a longer user ID, and keeps its Embedded Data.
 const MAX_USER_ID_LENGTH = 255;
@@ -38,7 +38,9 @@ export const track = async (name: string): Promise<void> => {
 };
 
 export const setUserId = async (userId: string): Promise<void> => {
-  // SDK Core clears Embedded Data when the user changes, and so must the copy kept here.
+  // SDK Core clears Embedded Data when the user changes, and so must the copy kept here. Before
+  // SDK Core first starts, nothing is read yet, so the saved user comes from storage.
+  await sdkCoreStorage.load();
   const current = savedUserId();
   if (current && current !== userId && userId.length <= MAX_USER_ID_LENGTH) {
     EmbeddedDataStore.getInstance().clearEmbeddedData();

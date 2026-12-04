@@ -12,6 +12,7 @@ export const STORAGE_KEY = "formbricks-react-native";
 export class SdkCoreStorage {
   private writes: Promise<void> = Promise.resolve();
   private known: string | null = null;
+  private loaded = false;
 
   async read(): Promise<string | null> {
     await this.writes;
@@ -23,6 +24,7 @@ export class SdkCoreStorage {
       );
       this.known = null;
     }
+    this.loaded = true;
     return this.known;
   }
 
@@ -31,13 +33,21 @@ export class SdkCoreStorage {
     return this.known;
   }
 
+  /** `latest()`, after reading storage first if nothing was read or written yet (a cold start). */
+  async load(): Promise<string | null> {
+    if (!this.loaded) await this.read();
+    return this.latest();
+  }
+
   save(value: string): void {
     this.known = value;
+    this.loaded = true;
     this.write(() => AsyncStorage.setItem(STORAGE_KEY, value));
   }
 
   remove(): void {
     this.known = null;
+    this.loaded = true;
     this.write(() => AsyncStorage.removeItem(STORAGE_KEY));
   }
 
