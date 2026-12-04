@@ -1,0 +1,533 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { Logger } from "@/lib/common/logger";
+import { SdkCoreShell, type TAnswer } from "@/sdk-core/shell";
+import { FakeEngine, fakeStorage } from "@/sdk-core/tests/fakes";
+
+const APP_URL = "https://app.formbricks.com";
+const host = {};
+
+const setUp = (
+  options: { saved?: string | null; replay?: () => [string, unknown][] } = {},
+) => {
+  const engines: FakeEngine[] = [];
+  const storage = fakeStorage(options.saved ?? null);
+  const fetch = vi.fn();
+  const shell = new SdkCoreShell({
+    source: { code: "/* sdk core */" },
+    makeEngine: () => {
+      const engine = new FakeEngine();
+      engines.push(engine);
+      return engine;
+    },
+    fetch,
+    storage,
+    sdkVersion: "3.4.0",
+    replay: options.replay,
+  });
+  shell.appUrl = APP_URL;
+  const engine = (): FakeEngine => {
+    const last = engines.at(-1);
+    if (!last) throw new Error("no engine started");
+    return last;
+  };
+  /** Mounts, lets the page come up and SDK Core answer `ready`. */
+  const startReady = async (): Promise<FakeEngine> => {
+    shell.mount(host);
+    engine().listener?.onStarted();
+    await vi.advanceTimersByTimeAsync(0);
+    engine().reply({ type: "ready", protocol: 1, coreVersion: "0.0.1" });
+    return engine();
+  };
+  return { shell, storage, fetch, engines, engine, startReady };
+};
+
+/** Collects a call's answer once it comes. */
+const answerOf = (promise: Promise<TAnswer>): { answer: TAnswer | null } => {
+  const box: { answer: TAnswer | null } = { answer: null };
+  void promise.then((answer) => {
+    box.answer = answer;
+  });
+  return box;
+};
+
+describe("SdkCoreShell", () => {
+  let logger: Logger;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    Logger.getInstance().resetInstance();
+    logger = Logger.getInstance();
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    vi.spyOn(logger, "info").mockImplementation(() => undefined);
+    vi.spyOn(logger, "debug").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  describe("starting", () => {
+    test("runs the bundled copy in a new engine when the first host mounts", () => {
+      const { shell, engines } = setUp();
+
+      shell.mount(host);
+      shell.mount({});
+
+      expect(engines).toHaveLength(1);
+      expect(engines[0]?.code).toBe("/* sdk core */");
+      expect(shell.getView().engine).toBe(engines[0]);
+    });
+
+    test("sends the start message pinned by SDK Core's react-native-3.4.0 fixture", async () => {
+      const { shell, engine } = setUp({ saved: '{"saved":true}' });
+
+      shell.mount(host);
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(engine().sent).toEqual([
+        {
+          type: "start",
+          protocol: 1,
+          features: [],
+          platform: "react-native",
+          sdkVersion: "3.4.0",
+          saved: '{"saved":true}',
+          logLevel: "error",
+          debug: false,
+        },
+      ]);
+    });
+
+    test("asks SDK Core for debug lines when the SDK logs at debug", async () => {
+      logger.configure({ logLevel: "debug" });
+      const { shell, engine } = setUp();
+
+      shell.mount(host);
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(engine().ofType("start")[0]).toMatchObject({
+        logLevel: "debug",
+        debug: false,
+      });
+    });
+
+    test("logs one info line naming the version, the copy and the protocol", async () => {
+      const { startReady } = setUp();
+
+      await startReady();
+
+      expect(logger.info).toHaveBeenCalledWith(
+        "SDK Core 0.0.1 (bundled), protocol 1",
+      );
+    });
+  });
+
+  describe("commands", () => {
+    test("wait for ready, then go out in order and end with SDK Core's answer", async () => {
+      const { shell, engine } = setUp();
+      const setup = answerOf(shell.call("setup", { appUrl: APP_URL }));
+      const track = answerOf(shell.call("track", { code: "a" }));
+
+      shell.mount(host);
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(engine().ofType("command")).toEqual([]);
+
+      engine().reply({ type: "ready", protocol: 1, coreVersion: "0.0.1" });
+      const commands = engine().ofType("command");
+      expect(commands.map((c) => [c.name, c.args])).toEqual([
+        ["setup", { appUrl: APP_URL }],
+        ["track", { code: "a" }],
+      ]);
+
+      engine().reply({ type: "command.result", id: commands[0]?.id, ok: true });
+      engine().reply({
+        type: "command.result",
+        id: commands[1]?.id,
+        error: { code: "invalid_input", message: "unknown code" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(setup.answer).toEqual({ code: null, message: "" });
+      expect(track.answer).toEqual({
+        code: "invalid_input",
+        message: "unknown code",
+      });
+    });
+
+    test("keep the newest 100 calls before ready and drop the oldest with a warning", async () => {
+      const { shell, startReady } = setUp();
+      const first = answerOf(shell.call("track", { code: "1" }));
+      for (let n = 2; n <= 101; n += 1)
+        void shell.call("track", { code: `${n}` });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(first.answer?.code).toBe("dropped");
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Dropped "track": 100 calls already wait for SDK Core',
+      );
+
+      const engine = await startReady();
+      const codes = engine
+        .ofType("command")
+        .map((c) => (c.args as { code: string }).code);
+      expect(codes).toHaveLength(100);
+      expect(codes[0]).toBe("2");
+      expect(codes[99]).toBe("101");
+    });
+
+    test("replay what SDK Core keeps only in memory before the waiting calls", async () => {
+      const { shell, startReady } = setUp({
+        replay: () => [["setEmbeddedData", { data: { plan: "pro" } }]],
+      });
+      void shell.call("track", { code: "a" });
+
+      const engine = await startReady();
+
+      expect(engine.ofType("command").map((c) => c.name)).toEqual([
+        "setEmbeddedData",
+        "track",
+      ]);
+    });
+
+    test("ignore an answer for a call SDK Core never got", async () => {
+      const { engine, startReady } = setUp();
+      await startReady();
+
+      expect(() =>
+        engine().reply({ type: "command.result", id: "nope", ok: true }),
+      ).not.toThrow();
+    });
+  });
+
+  describe("when SDK Core fails", () => {
+    test("no ready within 10 s: one error, every call ends as not_setup", async () => {
+      const { shell, engine } = setUp();
+      const waiting = answerOf(shell.call("track", { code: "a" }));
+      shell.mount(host);
+      engine().listener?.onStarted();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(waiting.answer?.code).toBe("not_setup");
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(engine().closed).toBe(true);
+      expect(shell.getView().engine).toBeNull();
+
+      const later = answerOf(shell.call("track", { code: "b" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(later.answer?.code).toBe("not_setup");
+    });
+
+    test("the next setup tries again", async () => {
+      const { shell, engines } = setUp();
+      shell.mount(host);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      void shell.call("setup", { appUrl: APP_URL });
+
+      expect(engines).toHaveLength(2);
+      expect(shell.getView().engine).toBe(engines[1]);
+    });
+
+    test("refuses a copy that speaks another protocol", async () => {
+      const { shell, engine } = setUp();
+      const waiting = answerOf(shell.call("track", { code: "a" }));
+      shell.mount(host);
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+
+      engine().reply({ type: "ready", protocol: 2, coreVersion: "2.0.0" });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(engine().ofType("stop")).toHaveLength(1);
+      expect(engine().ofType("command")).toEqual([]);
+      expect(waiting.answer?.code).toBe("not_setup");
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining("protocol 2"),
+      );
+    });
+
+    test("a throw during start breaks the copy; after ready it is only logged", async () => {
+      const first = setUp();
+      first.shell.mount(host);
+      first.engine().listener?.onThrow("boom");
+      expect(first.shell.getView().engine).toBeNull();
+
+      const second = setUp();
+      const engine = await second.startReady();
+      engine.listener?.onThrow("later");
+      expect(second.shell.getView().engine).toBe(engine);
+      expect(logger.error).toHaveBeenCalledWith("SDK Core threw: later");
+    });
+
+    test("an engine that fails ends the waiting calls", async () => {
+      const { shell, engine } = setUp();
+      const waiting = answerOf(shell.call("track", { code: "a" }));
+      shell.mount(host);
+
+      engine().listener?.onFailure("the WebView went away");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(waiting.answer?.code).toBe("not_setup");
+    });
+  });
+
+  describe("unmounting", () => {
+    test("stops SDK Core; calls it took end as not_setup, waiting ones wait for the next mount", async () => {
+      const { shell, engines, startReady } = setUp();
+      const engine = await startReady();
+      const inFlight = answerOf(shell.call("track", { code: "a" }));
+
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      const waiting = answerOf(shell.call("track", { code: "b" }));
+
+      expect(engine.ofType("stop")).toHaveLength(1);
+      expect(engine.closed).toBe(true);
+      expect(inFlight.answer?.code).toBe("not_setup");
+      expect(waiting.answer).toBeNull();
+
+      const next = await startReady();
+      expect(next).toBe(engines[1]);
+      expect(next.ofType("command").map((c) => c.args)).toEqual([
+        { code: "b" },
+      ]);
+    });
+
+    test("only the hosting component stops SDK Core", async () => {
+      const { shell, startReady } = setUp();
+      const engine = await startReady();
+      const other = {};
+      shell.mount(other);
+
+      shell.unmount(other);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(engine.closed).toBe(false);
+    });
+
+    test("the next mounted component takes over", async () => {
+      const { shell, engines, startReady } = setUp();
+      await startReady();
+      shell.mount({});
+
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(engines).toHaveLength(2);
+    });
+
+    test("a late message from a stopped engine is ignored", async () => {
+      const { shell, storage, startReady } = setUp();
+      const engine = await startReady();
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+
+      engine.reply({ type: "storage.save", value: "late" });
+
+      expect(storage.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("what SDK Core asks for", () => {
+    test("storage writes are applied in order", async () => {
+      const { storage, startReady } = setUp();
+      const engine = await startReady();
+
+      engine.reply({ type: "storage.save", value: "1" });
+      engine.reply({ type: "storage.remove" });
+      engine.reply({ type: "storage.save", value: "2" });
+
+      expect(storage.save).toHaveBeenNthCalledWith(1, "1");
+      expect(storage.remove).toHaveBeenCalledTimes(1);
+      expect(storage.value).toBe("2");
+    });
+
+    test("an HTTP call to the app URL's origin is made and answered", async () => {
+      const { fetch, startReady } = setUp();
+      fetch.mockResolvedValue({
+        status: 200,
+        url: `${APP_URL}/x`,
+        headers: new Headers({ "X-A": "b" }),
+        text: () => Promise.resolve("{}"),
+      });
+      const engine = await startReady();
+
+      engine.reply({
+        type: "http.request",
+        id: "h1",
+        method: "GET",
+        url: `${APP_URL}/x`,
+        headers: {},
+        timeoutMs: 10_000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(engine.ofType("http.response")).toEqual([
+        {
+          type: "http.response",
+          id: "h1",
+          status: 200,
+          headers: { "x-a": "b" },
+          body: "{}",
+        },
+      ]);
+    });
+
+    test("an HTTP call to another origin gets a network error", async () => {
+      const { fetch, startReady } = setUp();
+      const engine = await startReady();
+
+      engine.reply({
+        type: "http.request",
+        id: "h1",
+        method: "GET",
+        url: "https://evil.test/",
+        headers: {},
+        timeoutMs: 10_000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(fetch).not.toHaveBeenCalled();
+      expect(engine.ofType("http.response")).toEqual([
+        { type: "http.response", id: "h1", error: "network" },
+      ]);
+    });
+
+    test("log lines go out at their level", async () => {
+      const { startReady } = setUp();
+      const engine = await startReady();
+
+      engine.reply({ type: "log", level: "error", message: "e" });
+      engine.reply({ type: "log", level: "warn", message: "w" });
+      engine.reply({ type: "log", level: "info", message: "i" });
+      engine.reply({ type: "log", level: "debug", message: "d" });
+
+      expect(logger.error).toHaveBeenCalledWith("e");
+      expect(logger.warn).toHaveBeenCalledWith("w");
+      expect(logger.info).toHaveBeenCalledWith("i");
+      expect(logger.debug).toHaveBeenCalledWith("d");
+    });
+
+    test("events, unknown messages and broken JSON are ignored", async () => {
+      const { shell, startReady } = setUp();
+      const engine = await startReady();
+
+      engine.reply({ type: "event", name: "formbricks_setup_successful" });
+      engine.reply({ type: "something.new", value: 1 });
+      engine.listener?.onMessage("not json");
+      engine.listener?.onMessage("[1]");
+
+      expect(shell.getView().engine).toBe(engine);
+      expect(engine.sent.filter((m) => m.type !== "start")).toEqual([]);
+    });
+  });
+
+  describe("surveys", () => {
+    const props = { appUrl: APP_URL, survey: { id: "s1" }, overlay: "none" };
+
+    test("a show is handed to the view; its page events go back to SDK Core", async () => {
+      const { shell, startReady } = setUp();
+      const engine = await startReady();
+
+      engine.reply({ type: "survey.show", id: "show-1", props });
+      const show = shell.getView().show;
+      expect(show).toMatchObject({ id: "show-1", props });
+      if (!show) throw new Error("no show");
+
+      shell.reportSurvey(show, "survey.displayCreated");
+      shell.reportSurvey(show, "survey.responseCreated", { responseId: "r1" });
+      shell.reportSurvey(show, "survey.closed");
+      shell.reportSurvey(show, "survey.closed");
+      shell.reportSurvey(show, "survey.failed", { reason: "late" });
+      shell.reportSurvey(show, "survey.finished", { responseId: "r1" });
+
+      expect(engine.sent.filter((m) => m.type !== "start")).toEqual([
+        { type: "survey.displayCreated", id: "show-1" },
+        { type: "survey.responseCreated", id: "show-1", responseId: "r1" },
+        { type: "survey.closed", id: "show-1" },
+        { type: "survey.finished", id: "show-1", responseId: "r1" },
+      ]);
+      expect(shell.getView().show).toBeNull();
+    });
+
+    test("a second show while one is open is busy", async () => {
+      const { shell, startReady } = setUp();
+      const engine = await startReady();
+
+      engine.reply({ type: "survey.show", id: "show-1", props });
+      engine.reply({ type: "survey.show", id: "show-2", props });
+
+      expect(engine.ofType("survey.failed")).toEqual([
+        { type: "survey.failed", id: "show-2", reason: "busy" },
+      ]);
+      expect(shell.getView().show?.id).toBe("show-1");
+    });
+
+    test("survey.close ends the open show as closed, and only that one", async () => {
+      const { shell, startReady } = setUp();
+      const engine = await startReady();
+      engine.reply({ type: "survey.show", id: "show-1", props });
+
+      engine.reply({ type: "survey.close", id: "other" });
+      expect(shell.getView().show?.id).toBe("show-1");
+
+      engine.reply({ type: "survey.close", id: "show-1" });
+      expect(shell.getView().show).toBeNull();
+      expect(engine.ofType("survey.closed")).toEqual([
+        { type: "survey.closed", id: "show-1" },
+      ]);
+    });
+
+    test("a show whose renderer would load from another origin fails", async () => {
+      const { shell, startReady } = setUp();
+      const engine = await startReady();
+
+      engine.reply({
+        type: "survey.show",
+        id: "show-1",
+        props: { ...props, appUrl: "https://evil.test" },
+      });
+      engine.reply({ type: "survey.show", id: "show-2" });
+
+      expect(shell.getView().show).toBeNull();
+      expect(engine.ofType("survey.failed").map((m) => m.id)).toEqual([
+        "show-1",
+        "show-2",
+      ]);
+    });
+
+    test("events of a show from a stopped engine are dropped", async () => {
+      const { shell, startReady } = setUp();
+      const first = await startReady();
+      first.reply({ type: "survey.show", id: "show-1", props });
+      const show = shell.getView().show;
+      if (!show) throw new Error("no show");
+
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      const second = await startReady();
+      shell.reportSurvey(show, "survey.finished");
+
+      expect(second.ofType("survey.finished")).toEqual([]);
+    });
+
+    test("subscribers hear about every change of the view", async () => {
+      const { shell, startReady } = setUp();
+      const listener = vi.fn();
+      const unsubscribe = shell.subscribe(listener);
+
+      const engine = await startReady();
+      engine.reply({ type: "survey.show", id: "show-1", props });
+      unsubscribe();
+      engine.reply({ type: "survey.close", id: "show-1" });
+
+      expect(listener).toHaveBeenCalledTimes(2);
+    });
+  });
+});

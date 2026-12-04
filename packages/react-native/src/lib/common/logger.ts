@@ -1,5 +1,7 @@
 /* eslint-disable no-console -- Required for logging */
-type LogLevel = "debug" | "error";
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+const LEVELS: readonly LogLevel[] = ["error", "warn", "info", "debug"];
 
 interface LoggerConfig {
   logLevel?: LogLevel;
@@ -20,8 +22,12 @@ export class Logger {
     }
   }
 
+  getLogLevel(): LogLevel {
+    return this.logLevel;
+  }
+
   private logger(message: string, level: LogLevel): void {
-    if (level === "debug" && this.logLevel !== "debug") {
+    if (LEVELS.indexOf(level) > LEVELS.indexOf(this.logLevel)) {
       return;
     }
 
@@ -29,6 +35,8 @@ export class Logger {
     const logMessage = `🧱 Formbricks - ${timestamp} [${level.toUpperCase()}] - ${message}`;
     if (level === "error") {
       console.error(logMessage);
+    } else if (level === "warn") {
+      console.warn(logMessage);
     } else {
       console.log(logMessage);
     }
@@ -36,6 +44,14 @@ export class Logger {
 
   debug(message: string): void {
     this.logger(message, "debug");
+  }
+
+  info(message: string): void {
+    this.logger(message, "info");
+  }
+
+  warn(message: string): void {
+    this.logger(message, "warn");
   }
 
   error(message: string): void {

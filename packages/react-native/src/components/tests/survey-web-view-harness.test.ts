@@ -17,12 +17,12 @@ const harness = (appUrl = "https://app.formbricks.com"): string =>
 
 describe("WebView harness", () => {
   test("defines an onFinished bridge function", () => {
-    expect(harness()).toContain("function onFinished()");
+    expect(harness()).toContain("function onFinished(responseId)");
   });
 
   test("posts the onFinished message back to the host", () => {
     expect(harness()).toContain(
-      "window.ReactNativeWebView.postMessage(JSON.stringify({ onFinished: true }))",
+      "window.ReactNativeWebView.postMessage(JSON.stringify({ onFinished: true, responseId: responseId }))",
     );
   });
 
@@ -119,5 +119,19 @@ describe("WebView harness", () => {
 
   test("sends no customCss key when there is none", () => {
     expect(harness()).not.toContain("customCss");
+  });
+
+  /** SDK Core's `survey.responseCreated` carries the id, so it has to come back from the page. */
+  test("posts the response id the renderer passes", () => {
+    expect(harness()).toContain(
+      "window.ReactNativeWebView.postMessage(JSON.stringify({ onResponseCreated: true, responseId: responseId }))",
+    );
+  });
+
+  /** Without it a show whose renderer never loads would never end, and SDK Core stays busy. */
+  test("reports a renderer that failed to load", () => {
+    expect(harness()).toContain(
+      "script.onerror = () => {\n        window.ReactNativeWebView.postMessage(JSON.stringify({ onLoadError: true }));",
+    );
   });
 });

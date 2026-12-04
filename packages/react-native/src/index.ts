@@ -2,48 +2,53 @@ import {
   setAppearance as setAppearanceState,
   type TAppearance,
 } from "@/lib/common/appearance";
-import { CommandQueue } from "@/lib/common/command-queue";
-import { Logger } from "@/lib/common/logger";
-import * as Actions from "@/lib/survey/action";
 import {
   EmbeddedDataStore,
   type TEmbeddedDataInput,
 } from "@/lib/survey/embedded-data";
-import * as Attributes from "@/lib/user/attribute";
-import * as User from "@/lib/user/user";
+import { runCommand, savedUserId } from "@/sdk-core/commands";
+import { sdkCore } from "@/sdk-core/sdk-core";
 
-const logger = Logger.getInstance();
-logger.debug("Create command queue");
-const queue = new CommandQueue();
+const toJsonAttributes = (
+  attributes: Record<string, string | number | Date>,
+): Record<string, string | number> =>
+  Object.fromEntries(
+    Object.entries(attributes).map(([key, value]) => [
+      key,
+      value instanceof Date ? value.toISOString() : value,
+    ]),
+  );
 
 export const track = async (name: string): Promise<void> => {
-  queue.add(Actions.track, true, name);
-  await queue.wait();
+  await runCommand("track", { code: name });
 };
 
 export const setUserId = async (userId: string): Promise<void> => {
-  queue.add(User.setUserId, true, userId);
-  await queue.wait();
+  // SDK Core clears Embedded Data when the user changes, and so must the copy kept here.
+  const current = savedUserId();
+  if (current && current !== userId) {
+    EmbeddedDataStore.getInstance().clearEmbeddedData();
+  }
+  await runCommand("setUserId", { userId });
 };
 
 export const setAttribute = async (
   key: string,
   value: string | number | Date,
 ): Promise<void> => {
-  queue.add(Attributes.setAttributes, true, { [key]: value });
-  await queue.wait();
+  await setAttributes({ [key]: value });
 };
 
 export const setAttributes = async (
   attributes: Record<string, string | number | Date>,
 ): Promise<void> => {
-  queue.add(Attributes.setAttributes, true, attributes);
-  await queue.wait();
+  await runCommand("setAttributes", {
+    attributes: toJsonAttributes(attributes),
+  });
 };
 
 export const setLanguage = async (language: string): Promise<void> => {
-  queue.add(Attributes.setAttributes, true, { language });
-  await queue.wait();
+  await runCommand("setLanguage", { language });
 };
 
 /**
@@ -60,8 +65,8 @@ export const setAppearance = (appearance: TAppearance): void => {
 };
 
 export const logout = async (): Promise<void> => {
-  queue.add(User.logout, true);
-  await queue.wait();
+  EmbeddedDataStore.getInstance().clearEmbeddedData();
+  await runCommand("logout", {});
 };
 
 /**
@@ -71,8 +76,7 @@ export const logout = async (): Promise<void> => {
  * and logged by the renderer, never fatal.
  *
  * Synchronous and network-free on purpose, unlike the queued methods above: calling it on every
- * screen change is free, and routing it through the command queue would silently drop calls made
- * before `setup()` completes — a host legitimately pushes context before the SDK is ready.
+ * screen change is free, and a host legitimately pushes context before the SDK is ready.
  *
  * ```ts
  * setEmbeddedData({ screen: "checkout", plan: "pro" });
@@ -80,7 +84,11 @@ export const logout = async (): Promise<void> => {
  * ```
  */
 export const setEmbeddedData = (data: TEmbeddedDataInput): void => {
-  EmbeddedDataStore.getInstance().setEmbeddedData(data);
+  const accepted = EmbeddedDataStore.getInstance().setEmbeddedData(data);
+  // A copy that isn't running yet gets the whole bag when it sends `ready`.
+  if (sdkCore.isReady() && Object.keys(accepted).length > 0) {
+    void runCommand("setEmbeddedData", { data: accepted });
+  }
 };
 
 /**
@@ -90,6 +98,12 @@ export const setEmbeddedData = (data: TEmbeddedDataInput): void => {
  */
 export const clearEmbeddedData = (...args: [] | [key: string]): void => {
   EmbeddedDataStore.getInstance().clearEmbeddedData(...args);
+  if (!sdkCore.isReady()) return;
+  if (args.length === 0) {
+    void runCommand("clearEmbeddedData", {});
+  } else if (typeof args[0] === "string") {
+    void runCommand("clearEmbeddedData", { key: args[0] });
+  }
 };
 
 export {

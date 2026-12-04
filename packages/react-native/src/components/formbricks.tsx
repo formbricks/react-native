@@ -1,10 +1,11 @@
 import type React from "react";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { StyleSheet, View } from "react-native";
+import { SdkCoreWebView } from "@/components/sdk-core-web-view";
 import { SurveyWebView } from "@/components/survey-web-view";
-import { Logger } from "@/lib/common/logger";
-import { setup } from "@/lib/common/setup";
-import { SurveyStore } from "@/lib/survey/store";
+import { runCommand } from "@/sdk-core/commands";
+import { sdkCore } from "@/sdk-core/sdk-core";
+import { WebViewSdkCoreEngine } from "@/sdk-core/webview-engine";
 
 export type FormbricksProps = { appUrl: string } & (
   | {
@@ -18,49 +19,51 @@ export type FormbricksProps = { appUrl: string } & (
     }
 );
 
-const surveyStore = SurveyStore.getInstance();
-const logger = Logger.getInstance();
-
 export function Formbricks({
   appUrl,
   environmentId,
   workspaceId,
 }: FormbricksProps): React.JSX.Element | null {
-  // initializes sdk
+  const [host] = useState(() => ({}));
+
+  // Each mount runs SDK Core afresh from the saved data and sets it up; the set up returns at once
+  // when the saved data is still valid.
   useEffect(() => {
-    const setupFormbricks = async (): Promise<void> => {
-      try {
-        await setup({
-          workspaceId,
-          environmentId,
-          appUrl,
-        });
-      } catch {
-        logger.debug("Initialization failed");
-      }
+    sdkCore.appUrl = appUrl;
+    void runCommand("setup", { appUrl, workspaceId, environmentId });
+    sdkCore.mount(host);
+    return () => {
+      sdkCore.unmount(host);
     };
+  }, [host, environmentId, workspaceId, appUrl]);
 
-    setupFormbricks().catch(() => {
-      logger.debug("Initialization error");
-    });
-  }, [environmentId, workspaceId, appUrl]);
+  const { engine, show } = useSyncExternalStore(
+    sdkCore.subscribe,
+    sdkCore.getView,
+  );
+  if (!sdkCore.isHost(host)) return null;
 
-  const subscribe = useCallback((callback: () => void) => {
-    const unsubscribe = surveyStore.subscribe(callback);
-    return unsubscribe;
-  }, []);
-
-  const getSnapshot = useCallback(() => surveyStore.getSurvey(), []);
-  const survey = useSyncExternalStore(subscribe, getSnapshot);
-
-  // Wrap in View with pointerEvents="box-none" to fix Android touch event handling.
-  return survey ? (
-    // Fills the parent: a no-overlay survey renders in the host's view tree (not a Modal) and
-    // positions itself against this wrapper, which would otherwise be 0x0.
-    <View pointerEvents="box-none" style={styles.layer}>
-      <SurveyWebView survey={survey} />
-    </View>
-  ) : null;
+  return (
+    <>
+      {engine instanceof WebViewSdkCoreEngine ? (
+        <SdkCoreWebView engine={engine} />
+      ) : null}
+      {show ? (
+        // Fills the parent: a no-overlay survey renders in the host's view tree (not a Modal) and
+        // positions itself against this wrapper, which would otherwise be 0x0. `box-none` fixes
+        // Android touch handling.
+        <View pointerEvents="box-none" style={styles.layer}>
+          <SurveyWebView
+            key={show.id}
+            props={show.props}
+            onEvent={(type, extra) => {
+              sdkCore.reportSurvey(show, type, extra);
+            }}
+          />
+        </View>
+      ) : null}
+    </>
+  );
 }
 
 const styles = StyleSheet.create({
