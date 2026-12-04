@@ -25,6 +25,7 @@ const fakePage = () => {
 
 const listener = (): TEngineListener &
   Record<string, ReturnType<typeof vi.fn>> => ({
+  onCodeWillRun: vi.fn(),
   onStarted: vi.fn(),
   onMessage: vi.fn(),
   onThrow: vi.fn(),
@@ -64,6 +65,23 @@ describe("WebViewSdkCoreEngine", () => {
 
     for (const frame of page.frames.splice(0)) engine.handleFrame(frame);
     expect(events.onStarted).toHaveBeenCalledTimes(1);
+  });
+
+  test("says the code is about to run only once the page is up, right before injecting it", () => {
+    const page = fakePage();
+    const engine = new WebViewSdkCoreEngine();
+    const events = listener();
+    vi.mocked(events.onCodeWillRun).mockImplementation(() => {
+      expect(page.webView.injectJavaScript).not.toHaveBeenCalled();
+    });
+
+    engine.start(ECHO_CORE, events);
+    engine.attach(page.webView);
+    expect(events.onCodeWillRun).not.toHaveBeenCalled();
+
+    engine.onPageLoaded();
+    expect(events.onCodeWillRun).toHaveBeenCalledTimes(1);
+    expect(page.webView.injectJavaScript).toHaveBeenCalledTimes(1);
   });
 
   test("carries messages both ways, unchanged, and drops what is not a string", () => {

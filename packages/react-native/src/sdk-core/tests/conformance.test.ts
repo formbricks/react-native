@@ -9,7 +9,7 @@ import {
   type TEngineListener,
   type TSdkCoreEngine,
 } from "@/sdk-core/shell";
-import { fakeStorage } from "@/sdk-core/tests/fakes";
+import { copyOf, fakeLoader, fakeStorage } from "@/sdk-core/tests/fakes";
 
 /**
  * SDK Core's conformance script (assets/sdk-core/conformance.umd.cjs, from the monorepo's
@@ -40,6 +40,7 @@ class VmEngine implements TSdkCoreEngine {
     });
     // V8 puts its own `console` in every context; a bare engine has none.
     runInContext("delete globalThis.console", scope);
+    listener.onCodeWillRun();
     runInContext(code, scope);
     const api = runInContext("formbricksSdkCore", scope) as {
       createSdkCore: (host: { send: (json: string) => void }) => {
@@ -124,7 +125,7 @@ describe("the conformance script", () => {
   test("passes every check in a bare engine", async () => {
     const storage = fakeStorage();
     const shell = new SdkCoreShell({
-      source: { code: CONFORMANCE },
+      loader: fakeLoader(copyOf(CONFORMANCE)),
       makeEngine: () => new VmEngine(),
       fetch: server,
       storage,
