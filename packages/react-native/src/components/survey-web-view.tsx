@@ -41,7 +41,10 @@ const injectAppearance = (
   );
 };
 
-/** Reports what the survey page did, as the bridge's `survey.*` message type. */
+/**
+ * Reports what the survey page did, as the bridge's `survey.*` message type, or `survey.rendered`,
+ * which only the shell hears (it stops the render timer).
+ */
 export type TSurveyEventReporter = (
   type: string,
   extra?: { responseId?: string; reason?: string },
@@ -127,6 +130,8 @@ export function SurveyWebView({
       source={{
         html: renderHtml({
           ...props,
+          // The one prop the shell changes: only the shell sees the app's theme, so it resolves
+          // `system` to light or dark here.
           appearance: initialAppearance,
           isWebEnvironment: false,
         }),
@@ -150,10 +155,27 @@ export function SurveyWebView({
       onError={() => {
         onEvent("survey.failed", { reason: "the survey page failed to load" });
       }}
+      // Fires for the main document only, on both platforms.
+      onHttpError={(event) => {
+        onEvent("survey.failed", {
+          reason: `the survey page failed to load (HTTP ${event.nativeEvent.statusCode.toString()})`,
+        });
+      }}
+      onRenderProcessGone={() => {
+        onEvent("survey.failed", {
+          reason: "the survey WebView's render process ended",
+        });
+      }}
+      onContentProcessDidTerminate={() => {
+        onEvent("survey.failed", {
+          reason: "the survey WebView's content process ended",
+        });
+      }}
       onMessage={(event: WebViewMessageEvent) => {
         const message = parseSurveyMessage(event.nativeEvent.data);
         switch (message?.kind) {
           case "rendered":
+            onEvent("survey.rendered");
             injectAppearance(
               webViewRef.current,
               appearanceSyncRef.current.onRendered(

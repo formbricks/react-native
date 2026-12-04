@@ -1,4 +1,5 @@
 import {
+  getAppearance,
   setAppearance as setAppearanceState,
   type TAppearance,
 } from "@/lib/common/appearance";
@@ -56,12 +57,13 @@ export const setLanguage = async (language: string): Promise<void> => {
  * (`Appearance.getColorScheme()`), not the phone's. Apps that keep their theme only in JS must pass
  * "light" or "dark" themselves.
  *
- * Synchronous and never queued, so it works before `setup()`; an open survey switches in place and
- * keeps its answers. Kept across `logout()`, forgotten on app restart, and never sent to the server.
- * An unknown value logs an error and falls back to light.
+ * Synchronous: the shell applies it at once, so it works before `setup()`; an open survey switches
+ * in place and keeps its answers. SDK Core is told too. Kept across `logout()`, forgotten on app
+ * restart, and never sent to the server. An unknown value logs an error and falls back to light.
  */
 export const setAppearance = (appearance: TAppearance): void => {
   setAppearanceState(appearance);
+  void runCommand("setAppearance", { appearance: getAppearance() });
 };
 
 export const logout = async (): Promise<void> => {

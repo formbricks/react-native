@@ -213,6 +213,30 @@ describe("SdkCoreShell", () => {
       ]);
     });
 
+    test("end as not_setup when no component mounts within 10 s", async () => {
+      const { shell } = setUp();
+      const early = answerOf(shell.call("track", { code: "a" }));
+
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(early.answer).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(early.answer?.code).toBe("not_setup");
+    });
+
+    test("made before mount still go out when the component mounts in time", async () => {
+      const { shell, startReady } = setUp();
+      const early = answerOf(shell.call("track", { code: "a" }));
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const engine = await startReady();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(early.answer).toBeNull();
+      expect(engine.ofType("command").map((c) => c.args)).toEqual([
+        { code: "a" },
+      ]);
+    });
+
     test("ignore an answer for a call SDK Core never got", async () => {
       const { engine, startReady } = setUp();
       await startReady();
@@ -381,6 +405,37 @@ describe("SdkCoreShell", () => {
       expect(next.ofType("command").map((c) => c.args)).toEqual([
         { code: "b" },
       ]);
+    });
+
+    test("the last component unmounting ends the waiting calls as not_setup", async () => {
+      const { shell, mount } = setUp();
+      await mount();
+      const waiting = answerOf(shell.call("track", { code: "a" }));
+
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(waiting.answer?.code).toBe("not_setup");
+    });
+
+    test("an unmount and mount in one go (a prop change, StrictMode) keeps the waiting calls", async () => {
+      const { shell, mount, engine } = setUp();
+      await mount();
+      const waiting = answerOf(shell.call("track", { code: "a" }));
+
+      shell.unmount(host);
+      shell.mount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+      engine().reply({ type: "ready", protocol: 1, coreVersion: "0.0.1" });
+
+      expect(waiting.answer).toBeNull();
+      expect(
+        engine()
+          .ofType("command")
+          .map((c) => c.args),
+      ).toEqual([{ code: "a" }]);
     });
 
     test("only the hosting component stops SDK Core", async () => {
@@ -599,6 +654,46 @@ describe("SdkCoreShell", () => {
       shell.reportSurvey(show, "survey.finished");
 
       expect(second.ofType("survey.finished")).toEqual([]);
+    });
+
+    test("a show that doesn't render within 15 s fails once; a late close is dropped", async () => {
+      const { shell, startReady } = setUp();
+      const engine = await startReady();
+      engine.reply({ type: "survey.show", id: "show-1", props });
+      const show = shell.getView().show;
+      if (!show) throw new Error("no show");
+
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(engine.ofType("survey.failed")).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      shell.reportSurvey(show, "survey.closed");
+
+      expect(shell.getView().show).toBeNull();
+      expect(
+        engine.sent.filter((m) => String(m.type).startsWith("survey.")),
+      ).toEqual([
+        {
+          type: "survey.failed",
+          id: "show-1",
+          reason: "the survey did not render within 15 s",
+        },
+      ]);
+    });
+
+    test("a rendered survey stays open past 15 s; rendered never reaches SDK Core", async () => {
+      const { shell, startReady } = setUp();
+      const engine = await startReady();
+      engine.reply({ type: "survey.show", id: "show-1", props });
+      const show = shell.getView().show;
+      if (!show) throw new Error("no show");
+
+      shell.reportSurvey(show, "survey.rendered");
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      expect(shell.getView().show).toBe(show);
+      expect(
+        engine.sent.filter((m) => String(m.type).startsWith("survey.")),
+      ).toEqual([]);
     });
 
     test("subscribers hear about every change of the view", async () => {

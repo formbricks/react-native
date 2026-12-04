@@ -5,6 +5,10 @@ import type { SdkCoreStorage } from "@/sdk-core/storage";
 /** The protocol this shell speaks: SDK Core's major version. It runs only copies of it. */
 export const PROTOCOL = 1;
 const QUEUE_LIMIT = 100;
+/** How long a call waits for a `<Formbricks />` to mount before it ends as `not_setup`. */
+const NO_HOST_TIMEOUT_MS = 10_000;
+/** How long a shown survey gets to report it rendered, as in the Flutter shell. */
+const SURVEY_RENDER_TIMEOUT_MS = 15_000;
 
 /** How SDK Core answered a call: `code` is null when it finished. */
 export interface TAnswer {
@@ -100,6 +104,8 @@ type TState = "idle" | "loading" | "ready" | "broken";
  *
  * - Each mount starts SDK Core afresh from the saved string, in the copy the Loader picks;
  *   unmounting sends `stop`. Calls wait for `ready`, up to 100 (the oldest is dropped with a warning).
+ *   With no `<Formbricks />` mounted they end as `not_setup`: after 10 s, or at once on the last unmount.
+ * - A shown survey that doesn't render within 15 s ends as `survey.failed`.
  * - A downloaded copy that throws during start, sends no `ready` within 10 s of its code running,
  *   speaks another protocol or fails once its code runs gives way to the bundled copy in the same
  *   session; the Loader deletes it and marks its hash bad.
@@ -118,6 +124,7 @@ export class SdkCoreShell {
   // Bumped whenever an engine starts or goes away, so anything late from an earlier one is dropped.
   private generation = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private surveyTimer: ReturnType<typeof setTimeout> | undefined;
   private source: TSdkCoreSource | null = null;
   // Only once the copy's code runs does a failure count against the copy.
   private codeIsRunning = false;
@@ -169,7 +176,16 @@ export class SdkCoreShell {
       });
     }
     this.inFlight.clear();
-    if (this.hosts.length > 0) this.load();
+    if (this.hosts.length > 0) {
+      this.load();
+      return;
+    }
+    // Checked a tick later: React unmounts and mounts again in one go on a prop change or in
+    // StrictMode, and those calls must still go out.
+    const waiting = [...this.waiting];
+    void Promise.resolve().then(() => {
+      this.endWithoutHost(waiting, "The Formbricks component unmounted");
+    });
   }
 
   /** Sends a command; resolves with SDK Core's answer once it has really finished. */
@@ -189,6 +205,14 @@ export class SdkCoreShell {
         this.send(call);
       } else {
         this.waiting.push(call);
+        if (this.hosts.length === 0) {
+          setTimeout(() => {
+            this.endWithoutHost(
+              [call],
+              "No Formbricks component mounted within 10 s",
+            );
+          }, NO_HOST_TIMEOUT_MS);
+        }
         if (this.waiting.length > QUEUE_LIMIT) {
           const dropped = this.waiting.shift();
           this.logger.warn(
@@ -203,7 +227,10 @@ export class SdkCoreShell {
     });
   }
 
-  /** What the survey page did for `show`. Exactly one `survey.closed` or `survey.failed` ends it. */
+  /**
+   * What the survey page did for `show`. Exactly one `survey.closed` or `survey.failed` ends it.
+   * `survey.rendered` is the shell's own: it stops the render timer and never reaches SDK Core.
+   */
   reportSurvey(
     show: TSurveyShow,
     type: string,
@@ -211,7 +238,9 @@ export class SdkCoreShell {
   ): void {
     if (show.generation !== this.generation) return;
     const isOpen = this.view.show === show;
-    if (type === "survey.closed" || type === "survey.failed") {
+    if (type === "survey.rendered") {
+      if (isOpen) clearTimeout(this.surveyTimer);
+    } else if (type === "survey.closed" || type === "survey.failed") {
       if (isOpen) this.endShow(type, extra.reason);
     } else if (isOpen || type === "survey.finished") {
       // `finished` may come just after the close; SDK Core still counts it.
@@ -305,6 +334,17 @@ export class SdkCoreShell {
     });
   }
 
+  /** Ends the calls that still wait while no `<Formbricks />` is mounted. */
+  private endWithoutHost(calls: TCall[], message: string): void {
+    if (this.hosts.length > 0) return;
+    for (const call of calls) {
+      const index = this.waiting.indexOf(call);
+      if (index < 0) continue;
+      this.waiting.splice(index, 1);
+      call.finish({ code: "not_setup", message });
+    }
+  }
+
   private arm(onTimeout: () => void): void {
     clearTimeout(this.timer);
     const generation = this.generation;
@@ -363,6 +403,7 @@ export class SdkCoreShell {
   private tearDown(): void {
     this.generation += 1;
     clearTimeout(this.timer);
+    clearTimeout(this.surveyTimer);
     this.source = null;
     this.view.engine?.close();
     if (this.view.engine || this.view.show)
@@ -521,19 +562,23 @@ export class SdkCoreShell {
       this.post({ type: "survey.failed", id, reason: failure });
       return;
     }
-    this.setView({
-      engine: this.view.engine,
-      show: {
-        id,
-        props: props as Record<string, unknown>,
-        generation: this.generation,
-      },
-    });
+    const show: TSurveyShow = {
+      id,
+      props: props as Record<string, unknown>,
+      generation: this.generation,
+    };
+    this.setView({ engine: this.view.engine, show });
+    clearTimeout(this.surveyTimer);
+    this.surveyTimer = setTimeout(() => {
+      if (this.view.show === show)
+        this.endShow("survey.failed", "the survey did not render within 15 s");
+    }, SURVEY_RENDER_TIMEOUT_MS);
   }
 
   private endShow(type: string, reason?: string): void {
     const show = this.view.show;
     if (!show) return;
+    clearTimeout(this.surveyTimer);
     this.setView({ engine: this.view.engine, show: null });
     this.post({ type, id: show.id, reason });
   }

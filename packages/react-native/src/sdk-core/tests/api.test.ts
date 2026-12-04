@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   clearEmbeddedData,
   logout,
+  setAppearance,
   setAttribute,
   setAttributes,
   setEmbeddedData,
@@ -9,6 +10,7 @@ import {
   setUserId,
   track,
 } from "@/index";
+import { getAppearance, resetAppearance } from "@/lib/common/appearance";
 import { Logger } from "@/lib/common/logger";
 import { EmbeddedDataStore } from "@/lib/survey/embedded-data";
 import {
@@ -121,6 +123,18 @@ describe("the public API", () => {
     expect(Logger.getInstance().debug).toHaveBeenCalledWith(
       "track skipped: not set up",
     );
+  });
+
+  test("setAppearance applies at once and tells SDK Core, an unknown value as light", () => {
+    setAppearance("system");
+    expect(getAppearance()).toBe("system");
+    setAppearance("sepia" as "light");
+
+    expect(call.mock.calls).toEqual([
+      ["setAppearance", { appearance: "system" }],
+      ["setAppearance", { appearance: "light" }],
+    ]);
+    resetAppearance();
   });
 
   describe("Embedded Data", () => {
