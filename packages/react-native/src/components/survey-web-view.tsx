@@ -126,7 +126,8 @@ export function SurveyWebView({
     <WebView
       ref={webViewRef}
       testID="formbricks-survey-webview"
-      originWhitelist={["https://*", "http://*"]}
+      // Every URL passes here, so none reaches `Linking` without `openExternalUrl` deciding.
+      originWhitelist={["*"]}
       source={{
         html: renderHtml({
           ...props,
@@ -330,10 +331,14 @@ const isAllowedWebViewNavigation = (
   }
 };
 
-const openExternalUrl = async (candidateUrl: string): Promise<void> => {
+// Web, mail and phone links open outside; no other scheme does.
+const EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
+
+/** Exported for tests — not re-exported from the package entry point. */
+export const openExternalUrl = async (candidateUrl: string): Promise<void> => {
   try {
     const url = new URL(candidateUrl);
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
+    if (!EXTERNAL_PROTOCOLS.has(url.protocol)) {
       logger.error(
         `Blocked unsupported external URL protocol: ${url.protocol}`,
       );
