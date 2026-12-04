@@ -559,6 +559,92 @@ describe("setup.ts", () => {
       }
     });
 
+    describe("saved user state at setup", () => {
+      const now = new Date("2026-01-01T12:00:00Z");
+
+      const setupWithSavedUser = async (user: TUserState) => {
+        let storedConfig = {
+          workspaceId: "env_123",
+          appUrl: "https://my.url",
+          workspace: {
+            data: { surveys: [], actionClasses: [] },
+            expiresAt: new Date(now.getTime() + 60_000),
+          },
+          user,
+          filteredSurveys: [],
+          status: { value: "success", expiresAt: null },
+        };
+        getInstanceConfigMock.mockReturnValue({
+          get: vi.fn(() => storedConfig),
+          update: vi.fn((next: typeof storedConfig) => {
+            storedConfig = next;
+          }),
+        } as unknown as Promise<RNConfig>);
+        const actual =
+          await vi.importActual<typeof CommonUtilsModule>("@/lib/common/utils");
+        (isNowExpired as unknown as Mock).mockImplementation(
+          actual.isNowExpired,
+        );
+        (filterSurveys as unknown as Mock).mockReturnValue([]);
+
+        const result = await setup({
+          workspaceId: "env_123",
+          appUrl: "https://my.url",
+        });
+        return { result, storedUser: storedConfig.user };
+      };
+
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(now);
+      });
+
+      afterEach(() => {
+        (isNowExpired as unknown as Mock).mockReset();
+        vi.useRealTimers();
+      });
+
+      test("keeps a saved user that hasn't expired, without syncing it", async () => {
+        const savedUser: TUserState = {
+          data: {
+            userId: "user_abc",
+            contactId: "contact_abc",
+            segments: ["segment_1"],
+            displays: [],
+            responses: [],
+            lastDisplayAt: null,
+          },
+          expiresAt: new Date(now.getTime() + 5000),
+        };
+
+        const { result, storedUser } = await setupWithSavedUser(savedUser);
+
+        expect(result.ok).toBe(true);
+        expect(sendUpdatesToBackend).not.toHaveBeenCalled();
+        expect(storedUser).toEqual(savedUser);
+      });
+
+      test("resets an expired saved user without a userId to the default, without syncing", async () => {
+        const savedUser: TUserState = {
+          data: {
+            userId: null,
+            contactId: null,
+            segments: [],
+            displays: [],
+            responses: [],
+            lastDisplayAt: null,
+          },
+          expiresAt: new Date(now.getTime() - 5000),
+        };
+
+        const { result, storedUser } = await setupWithSavedUser(savedUser);
+
+        expect(result.ok).toBe(true);
+        expect(sendUpdatesToBackend).not.toHaveBeenCalled();
+        expect(storedUser).toEqual(DEFAULT_USER_STATE_NO_USER_ID);
+      });
+    });
+
     test("resets config if no valid config found, fetches workspace state, sets default user", async () => {
       const mockConfig = {
         get: () => {
