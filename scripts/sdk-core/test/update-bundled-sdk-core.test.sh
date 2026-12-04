@@ -20,23 +20,32 @@ check() {
   fi
 }
 
-# The fake server: $work/server/routes has "<url> <file>" lines; every URL asked for is logged.
+# The fake server: $work/server/routes has "<url> <file>" lines, and "<url> -> <url>" lines for a
+# redirect, which is followed as `--location` does. Every URL asked for is logged, and `--write-out`
+# prints the URL it ended on.
 mkdir -p "$work/server"
 cat >"$work/curl" <<EOF
 #!/usr/bin/env bash
-out=""; url=""
+out=""; url=""; write_out=""
 while (( \$# )); do
   case "\$1" in
     --output) out="\$2"; shift 2 ;;
+    --write-out) write_out="\$2"; shift 2 ;;
     --proto | --max-time) shift 2 ;;
     -*) shift ;;
     *) url="\$1"; shift ;;
   esac
 done
-echo "\$url" >>"$work/server/requests"
-file="\$(awk -v url="\$url" '\$1 == url { print \$2 }' "$work/server/routes")"
+while :; do
+  echo "\$url" >>"$work/server/requests"
+  target="\$(awk -v url="\$url" '\$1 == url && \$2 == "->" { print \$3 }' "$work/server/routes")"
+  [[ -n "\$target" ]] || break
+  url="\$target"
+done
+file="\$(awk -v url="\$url" '\$1 == url && \$2 != "->" { print \$2 }' "$work/server/routes")"
 [[ -n "\$file" ]] || exit 22
 cp "\$file" "\$out"
+[[ -z "\$write_out" ]] || printf '%s' "\$url"
 EOF
 chmod +x "$work/curl"
 
@@ -98,6 +107,23 @@ for other in "https://cdn.test/mobile.umd.cjs" "//cdn.test/mobile.umd.cjs" "http
   check "refuses a file on another origin: $other" fail "$(run "$manifest")"
   check "never fetches it: $other" "$manifest" "$(paste -sd' ' "$work/server/requests")"
 done
+
+serve "$manifest" "$work/server/core.cjs" "https://app.formbricks.test:443/js/sdk/core.cjs" "" \
+  "https://app.formbricks.test:443/js/sdk/core.cjs"
+check "takes the default https port as the same origin" pass "$(run "$manifest")"
+
+serve "$manifest" "$work/server/core.cjs" "mobile.umd.cjs?v=${core_sha:0:12}" "" "https://app.formbricks.test/js/sdk/core.cjs"
+echo "$file_url -> https://app.formbricks.test/js/sdk/core.cjs" >>"$work/server/routes"
+check "follows a redirect on the same origin" pass "$(run "$manifest")"
+
+serve "$manifest" "$work/server/core.cjs" "mobile.umd.cjs?v=${core_sha:0:12}" "" "https://cdn.test/core.cjs"
+echo "$file_url -> https://cdn.test/core.cjs" >>"$work/server/routes"
+check "refuses a file redirected to another origin" fail "$(run "$manifest")"
+check "a refused redirect writes nothing" no "$([[ -e "$work/out" ]] && echo yes || echo no)"
+
+serve "https://cdn.test/mobile.json" "$work/server/core.cjs" "$file_url" "" "$file_url"
+echo "$manifest -> https://cdn.test/mobile.json" >>"$work/server/routes"
+check "refuses a manifest redirected to another origin" fail "$(run "$manifest")"
 
 serve "$manifest" "$work/server/core.cjs" "x" "" "$file_url"
 check "fails when the file is missing" fail "$(run "$manifest")"

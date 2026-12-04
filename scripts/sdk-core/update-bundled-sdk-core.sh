@@ -31,9 +31,10 @@ sha256_of() {
   shasum -a 256 "$1" | cut -d' ' -f1
 }
 
-# scheme://host[:port] of a URL, lower-cased.
+# scheme://host[:port] of a URL, lower-cased, without a default port.
 origin_of() {
-  sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]+).*#\1#' <<<"$1" | tr '[:upper:]' '[:lower:]'
+  sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]+).*#\1#' <<<"$1" | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's#^(https://[^/]*):443$#\1#; s#^(http://[^/]*):80$#\1#'
 }
 
 # $2 resolved against the manifest URL $1, as the SDK's Loader resolves it.
@@ -48,8 +49,16 @@ resolve() {
   esac
 }
 
+# Downloads $1 to $2. Like the SDK's Loader, it refuses an answer that a redirect fetched from
+# another origin.
 fetch() {
-  "$curl_cmd" --fail --silent --show-error --location --proto '=https' --max-time 60 --output "$2" "$1"
+  local effective
+  effective="$("$curl_cmd" --fail --silent --show-error --location --proto '=https' --max-time 60 \
+    --write-out '%{url_effective}' --output "$2" "$1")" || return 1
+  if [[ "$(origin_of "$effective")" != "$(origin_of "$1")" ]]; then
+    echo "error: $1 was redirected to another origin: $effective" >&2
+    return 1
+  fi
 }
 
 check() {
