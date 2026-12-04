@@ -122,6 +122,7 @@ export class WebViewSdkCoreEngine implements TSdkCoreEngine {
     if (!this.listener || !this.webView || !this.pageLoaded || this.injected)
       return;
     this.injected = true;
+    this.listener.onCodeWillRun();
     this.webView.injectJavaScript(script(this.code));
   }
 }

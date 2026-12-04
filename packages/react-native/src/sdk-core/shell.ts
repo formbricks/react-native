@@ -14,6 +14,8 @@ export interface TAnswer {
 
 /** What an engine reports back. */
 export interface TEngineListener {
+  /** The copy's code is about to run: the engine itself came up. */
+  onCodeWillRun: () => void;
   /** SDK Core is loaded and listening. */
   onStarted: () => void;
   /** A message SDK Core sent with `host.send`. */
@@ -31,6 +33,32 @@ export interface TSdkCoreEngine {
   close: () => void;
 }
 
+/** A copy of SDK Core the shell can run, and where it came from. */
+export interface TSdkCoreSource {
+  /** The UMD file, which defines `formbricksSdkCore.createSdkCore`. */
+  code: string;
+  version: string;
+  /** The SHA-256 it was published with, in lower-case hex. */
+  sha256: string;
+  kind: "bundled" | "downloaded";
+}
+
+/** Picks which copy the shell runs (the Loader), and hears how it went. */
+export interface TSdkCoreLoading {
+  /** The copy to start for `appUrl`; the bundled copy without one. Never rejects. */
+  pickCopy: (appUrl: string | undefined) => Promise<TSdkCoreSource>;
+  /** The copy shipped in the SDK, for when a picked copy fails. */
+  bundledCopy: () => TSdkCoreSource;
+  /** Before the copy's code runs: the crash-guard note is written once this resolves. */
+  willStart: (source: TSdkCoreSource) => Promise<void>;
+  /** The copy sent `ready` and speaks this shell's protocol. */
+  didStart: (source: TSdkCoreSource) => void;
+  /** The copy's code ran and failed: it threw, sent no `ready`, or speaks another protocol. */
+  didFail: (source: TSdkCoreSource) => void;
+  /** The shell stopped the copy before `ready` for a reason of its own: not the copy's fault. */
+  didStop: (source: TSdkCoreSource) => void;
+}
+
 /** A survey SDK Core asked the shell to show. */
 export interface TSurveyShow {
   readonly id: string;
@@ -45,13 +73,14 @@ export interface TShellView {
 }
 
 interface TShellOptions {
-  source: { code: string };
+  loader: TSdkCoreLoading;
   makeEngine: () => TSdkCoreEngine;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   storage: SdkCoreStorage;
   sdkVersion: string;
   /** Commands every new copy gets first, for what SDK Core keeps only in memory. */
   replay?: () => [string, unknown][];
+  /** How long the engine gets to come up, and the copy then to send `ready`. */
   timeoutMs?: number;
 }
 
@@ -69,11 +98,14 @@ type TState = "idle" | "loading" | "ready" | "broken";
  * mounted `<Formbricks />` hosts, and the shell does only what SDK Core asks: save a string, make
  * an HTTP call to the app URL's origin, show a survey and write a log line.
  *
- * - Each mount starts SDK Core afresh from the saved string; unmounting sends `stop`. Calls wait for
- *   `ready`, up to 100 (the oldest is dropped with a warning).
- * - A copy that throws during start, sends no `ready` within 10 s, speaks another protocol or whose
- *   engine fails breaks the shell: one error is logged, every call ends as `not_setup`, no survey
- *   shows, and the next `setup` tries again.
+ * - Each mount starts SDK Core afresh from the saved string, in the copy the Loader picks;
+ *   unmounting sends `stop`. Calls wait for `ready`, up to 100 (the oldest is dropped with a warning).
+ * - A downloaded copy that throws during start, sends no `ready` within 10 s of its code running,
+ *   speaks another protocol or fails once its code runs gives way to the bundled copy in the same
+ *   session; the Loader deletes it and marks its hash bad.
+ * - An engine that fails before the code runs, or the bundled copy failing, breaks the shell: one
+ *   error is logged, every call ends as `not_setup`, no survey shows, and the next `setup` tries
+ *   again.
  */
 export class SdkCoreShell {
   /** The app URL `setup` was given: HTTP calls and the renderer are allowed on its origin only. */
@@ -86,6 +118,9 @@ export class SdkCoreShell {
   // Bumped whenever an engine starts or goes away, so anything late from an earlier one is dropped.
   private generation = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private source: TSdkCoreSource | null = null;
+  // Only once the copy's code runs does a failure count against the copy.
+  private codeIsRunning = false;
   private nextId = 0;
   private readonly waiting: TCall[] = [];
   private readonly inFlight = new Map<string, TCall>();
@@ -123,6 +158,8 @@ export class SdkCoreShell {
     if (index >= 0) this.hosts.splice(index, 1);
     if (!wasHost) return;
     this.post({ type: "stop" });
+    if (this.source && this.state === "loading")
+      this.options.loader.didStop(this.source);
     this.tearDown();
     this.state = "idle";
     for (const call of this.inFlight.values()) {
@@ -187,20 +224,45 @@ export class SdkCoreShell {
     this.tearDown();
     this.state = "loading";
     const generation = this.generation;
+    const { loader } = this.options;
+    void loader
+      .pickCopy(this.appUrl)
+      .catch(() => loader.bundledCopy())
+      .then((source) => {
+        if (generation === this.generation) this.run(source);
+      });
+  }
+
+  private run(source: TSdkCoreSource): void {
+    this.tearDown();
+    this.state = "loading";
+    const generation = this.generation;
+    this.source = source;
+    this.codeIsRunning = false;
     const engine = this.options.makeEngine();
     this.setView({ engine, show: null });
+    const name = `SDK Core ${source.version} (${source.kind})`;
     const ifCurrent = (task: () => void): void => {
       if (generation === this.generation) task();
     };
-    this.timer = setTimeout(() => {
-      ifCurrent(() => {
-        this.post({ type: "stop" });
-        this.breakDown(
-          `SDK Core sent no ready within ${this.timeoutSeconds()} s`,
-        );
-      });
-    }, this.options.timeoutMs ?? 10_000);
-    engine.start(this.options.source.code, {
+    this.arm(() => {
+      this.breakDown(
+        `The engine did not start within ${this.timeoutSeconds()} s`,
+      );
+    });
+    const listener: TEngineListener = {
+      // The ready timer starts only now, so a slow page load never counts against the copy.
+      onCodeWillRun: () => {
+        ifCurrent(() => {
+          this.codeIsRunning = true;
+          this.arm(() => {
+            this.post({ type: "stop" });
+            this.copyFailed(
+              `${name} sent no ready within ${this.timeoutSeconds()} s`,
+            );
+          });
+        });
+      },
       onStarted: () => {
         ifCurrent(() => {
           void this.options.storage.read().then((saved) => {
@@ -218,18 +280,53 @@ export class SdkCoreShell {
       onThrow: (message) => {
         ifCurrent(() => {
           if (this.state === "loading") {
-            this.breakDown(`SDK Core threw during start: ${message}`);
+            this.copyFailed(`${name} threw during start: ${message}`);
           } else {
             this.logger.error(`SDK Core threw: ${message}`);
           }
         });
       },
+      // Before the code ran it is the engine's failure, not the copy's.
       onFailure: (reason) => {
         ifCurrent(() => {
-          this.breakDown(`SDK Core stopped: ${reason}`);
+          if (this.state === "loading" && this.codeIsRunning) {
+            this.copyFailed(`${name} stopped: ${reason}`);
+          } else {
+            this.breakDown(`${name} stopped: ${reason}`);
+          }
         });
       },
+    };
+    // The crash-guard note is written before the code runs.
+    void this.options.loader.willStart(source).then(() => {
+      ifCurrent(() => {
+        engine.start(source.code, listener);
+      });
     });
+  }
+
+  private arm(onTimeout: () => void): void {
+    clearTimeout(this.timer);
+    const generation = this.generation;
+    this.timer = setTimeout(() => {
+      if (generation === this.generation && this.state === "loading")
+        onTimeout();
+    }, this.options.timeoutMs ?? 10_000);
+  }
+
+  /** The copy failed before `ready`: a downloaded one gives way to the bundled one. */
+  private copyFailed(reason: string): void {
+    const failed = this.source;
+    if (failed?.kind !== "downloaded") {
+      this.breakDown(reason);
+      return;
+    }
+    this.logger.error(
+      `${reason}. It is removed; the bundled copy starts instead.`,
+    );
+    this.tearDown();
+    this.options.loader.didFail(failed);
+    this.run(this.options.loader.bundledCopy());
   }
 
   private timeoutSeconds(): string {
@@ -253,6 +350,7 @@ export class SdkCoreShell {
 
   private breakDown(reason: string): void {
     this.logger.error(`${reason}. Surveys stay off until the next setup.`);
+    if (this.source) this.options.loader.didStop(this.source);
     this.tearDown();
     this.state = "broken";
     for (const call of [...this.waiting, ...this.inFlight.values()]) {
@@ -265,6 +363,7 @@ export class SdkCoreShell {
   private tearDown(): void {
     this.generation += 1;
     clearTimeout(this.timer);
+    this.source = null;
     this.view.engine?.close();
     if (this.view.engine || this.view.show)
       this.setView({ engine: null, show: null });
@@ -340,17 +439,20 @@ export class SdkCoreShell {
     clearTimeout(this.timer);
     const version =
       typeof message.coreVersion === "string" ? message.coreVersion : "unknown";
+    const source = this.source;
+    const kind = source?.kind ?? "unknown";
     if (message.protocol !== PROTOCOL) {
       this.post({ type: "stop" });
-      this.breakDown(
-        `Refused SDK Core ${version} (bundled): protocol ${String(message.protocol)}, this shell speaks ${PROTOCOL.toString()}`,
+      this.copyFailed(
+        `Refused SDK Core ${version} (${kind}): protocol ${String(message.protocol)}, this shell speaks ${PROTOCOL.toString()}`,
       );
       return;
     }
     this.state = "ready";
     this.logger.info(
-      `SDK Core ${version} (bundled), protocol ${PROTOCOL.toString()}`,
+      `SDK Core ${version} (${kind}), protocol ${PROTOCOL.toString()}`,
     );
+    if (source) this.options.loader.didStart(source);
     for (const [name, args] of this.options.replay?.() ?? []) {
       this.nextId += 1;
       this.send({

@@ -1,19 +1,29 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { Logger } from "@/lib/common/logger";
 import { SdkCoreShell, type TAnswer } from "@/sdk-core/shell";
-import { FakeEngine, fakeStorage } from "@/sdk-core/tests/fakes";
+import {
+  copyOf,
+  FakeEngine,
+  fakeLoader,
+  fakeStorage,
+} from "@/sdk-core/tests/fakes";
 
 const APP_URL = "https://app.formbricks.com";
 const host = {};
 
 const setUp = (
-  options: { saved?: string | null; replay?: () => [string, unknown][] } = {},
+  options: {
+    saved?: string | null;
+    replay?: () => [string, unknown][];
+    kind?: "bundled" | "downloaded";
+  } = {},
 ) => {
   const engines: FakeEngine[] = [];
   const storage = fakeStorage(options.saved ?? null);
   const fetch = vi.fn();
+  const loader = fakeLoader(copyOf("/* sdk core */", options.kind));
   const shell = new SdkCoreShell({
-    source: { code: "/* sdk core */" },
+    loader,
     makeEngine: () => {
       const engine = new FakeEngine();
       engines.push(engine);
@@ -30,15 +40,21 @@ const setUp = (
     if (!last) throw new Error("no engine started");
     return last;
   };
-  /** Mounts, lets the page come up and SDK Core answer `ready`. */
-  const startReady = async (): Promise<FakeEngine> => {
+  /** Mounts, and lets the Loader pick the copy and the engine take it. */
+  const mount = async (): Promise<void> => {
     shell.mount(host);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  /** Mounts, lets the code run and SDK Core answer `ready`. */
+  const startReady = async (): Promise<FakeEngine> => {
+    await mount();
+    engine().listener?.onCodeWillRun();
     engine().listener?.onStarted();
     await vi.advanceTimersByTimeAsync(0);
     engine().reply({ type: "ready", protocol: 1, coreVersion: "0.0.1" });
     return engine();
   };
-  return { shell, storage, fetch, engines, engine, startReady };
+  return { shell, storage, fetch, loader, engines, engine, mount, startReady };
 };
 
 /** Collects a call's answer once it comes. */
@@ -69,21 +85,24 @@ describe("SdkCoreShell", () => {
   });
 
   describe("starting", () => {
-    test("runs the bundled copy in a new engine when the first host mounts", () => {
-      const { shell, engines } = setUp();
+    test("runs the picked copy in a new engine when the first host mounts", async () => {
+      const { shell, engines, loader } = setUp();
 
       shell.mount(host);
       shell.mount({});
+      await vi.advanceTimersByTimeAsync(0);
 
       expect(engines).toHaveLength(1);
       expect(engines[0]?.code).toBe("/* sdk core */");
       expect(shell.getView().engine).toBe(engines[0]);
+      expect(loader.pickCopy).toHaveBeenCalledTimes(1);
+      expect(loader.pickCopy).toHaveBeenCalledWith(APP_URL);
     });
 
     test("sends the start message pinned by SDK Core's react-native-3.4.0 fixture", async () => {
-      const { shell, engine } = setUp({ saved: '{"saved":true}' });
+      const { mount, engine } = setUp({ saved: '{"saved":true}' });
 
-      shell.mount(host);
+      await mount();
       engine().listener?.onStarted();
       await vi.advanceTimersByTimeAsync(0);
 
@@ -103,9 +122,9 @@ describe("SdkCoreShell", () => {
 
     test("asks SDK Core for debug lines when the SDK logs at debug", async () => {
       logger.configure({ logLevel: "debug" });
-      const { shell, engine } = setUp();
+      const { mount, engine } = setUp();
 
-      shell.mount(host);
+      await mount();
       engine().listener?.onStarted();
       await vi.advanceTimersByTimeAsync(0);
 
@@ -128,11 +147,11 @@ describe("SdkCoreShell", () => {
 
   describe("commands", () => {
     test("wait for ready, then go out in order and end with SDK Core's answer", async () => {
-      const { shell, engine } = setUp();
+      const { shell, mount, engine } = setUp();
       const setup = answerOf(shell.call("setup", { appUrl: APP_URL }));
       const track = answerOf(shell.call("track", { code: "a" }));
 
-      shell.mount(host);
+      await mount();
       engine().listener?.onStarted();
       await vi.advanceTimersByTimeAsync(0);
       expect(engine().ofType("command")).toEqual([]);
@@ -206,9 +225,10 @@ describe("SdkCoreShell", () => {
 
   describe("when SDK Core fails", () => {
     test("no ready within 10 s: one error, every call ends as not_setup", async () => {
-      const { shell, engine } = setUp();
+      const { shell, mount, engine } = setUp();
       const waiting = answerOf(shell.call("track", { code: "a" }));
-      shell.mount(host);
+      await mount();
+      engine().listener?.onCodeWillRun();
       engine().listener?.onStarted();
 
       await vi.advanceTimersByTimeAsync(10_000);
@@ -224,20 +244,21 @@ describe("SdkCoreShell", () => {
     });
 
     test("the next setup tries again", async () => {
-      const { shell, engines } = setUp();
-      shell.mount(host);
+      const { shell, mount, engines } = setUp();
+      await mount();
       await vi.advanceTimersByTimeAsync(10_000);
 
       void shell.call("setup", { appUrl: APP_URL });
+      await vi.advanceTimersByTimeAsync(0);
 
       expect(engines).toHaveLength(2);
       expect(shell.getView().engine).toBe(engines[1]);
     });
 
     test("refuses a copy that speaks another protocol", async () => {
-      const { shell, engine } = setUp();
+      const { shell, mount, engine } = setUp();
       const waiting = answerOf(shell.call("track", { code: "a" }));
-      shell.mount(host);
+      await mount();
       engine().listener?.onStarted();
       await vi.advanceTimersByTimeAsync(0);
 
@@ -254,7 +275,7 @@ describe("SdkCoreShell", () => {
 
     test("a throw during start breaks the copy; after ready it is only logged", async () => {
       const first = setUp();
-      first.shell.mount(host);
+      await first.mount();
       first.engine().listener?.onThrow("boom");
       expect(first.shell.getView().engine).toBeNull();
 
@@ -266,14 +287,77 @@ describe("SdkCoreShell", () => {
     });
 
     test("an engine that fails ends the waiting calls", async () => {
-      const { shell, engine } = setUp();
+      const { shell, mount, engine } = setUp();
       const waiting = answerOf(shell.call("track", { code: "a" }));
-      shell.mount(host);
+      await mount();
 
       engine().listener?.onFailure("the WebView went away");
       await vi.advanceTimersByTimeAsync(0);
 
       expect(waiting.answer?.code).toBe("not_setup");
+    });
+  });
+
+  describe("with the Loader", () => {
+    test("a slow page never counts against the copy: the 10 s for ready start when its code runs", async () => {
+      const { shell, mount, engine } = setUp({ kind: "downloaded" });
+      await mount();
+      await vi.advanceTimersByTimeAsync(9_000);
+      engine().listener?.onCodeWillRun();
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(9_000);
+
+      engine().reply({ type: "ready", protocol: 1, coreVersion: "1.3.0" });
+
+      expect(shell.isReady()).toBe(true);
+      expect(logger.info).toHaveBeenCalledWith(
+        "SDK Core 1.3.0 (downloaded), protocol 1",
+      );
+    });
+
+    test("a page that never comes up breaks the shell without blaming the copy", async () => {
+      const { mount, loader } = setUp({ kind: "downloaded" });
+      await mount();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(loader.didFail).not.toHaveBeenCalled();
+      expect(loader.didStop).toHaveBeenCalledTimes(1);
+      expect(logger.error).toHaveBeenCalledWith(
+        "The engine did not start within 10 s. Surveys stay off until the next setup.",
+      );
+    });
+
+    test("the copy's code runs only once the crash-guard note is written", async () => {
+      const { shell, engines, loader } = setUp({ kind: "downloaded" });
+      let written: () => void = () => undefined;
+      vi.mocked(loader.willStart).mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            written = resolve;
+          }),
+      );
+      shell.mount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(engines[0]?.listener).toBeNull();
+
+      written();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(engines[0]?.listener).not.toBeNull();
+    });
+
+    test("tells the Loader the copy started, or stopped when unmounted before ready", async () => {
+      const ready = setUp({ kind: "downloaded" });
+      await ready.startReady();
+      ready.shell.unmount(host);
+      expect(ready.loader.didStart).toHaveBeenCalledTimes(1);
+      expect(ready.loader.didStop).not.toHaveBeenCalled();
+
+      const early = setUp({ kind: "downloaded" });
+      await early.mount();
+      early.shell.unmount(host);
+      expect(early.loader.didStop).toHaveBeenCalledTimes(1);
+      expect(early.loader.didFail).not.toHaveBeenCalled();
     });
   });
 
