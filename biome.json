@@ -11,6 +11,8 @@
       "**",
       "!**/coverage",
       "!**/dist",
+      "!**/dist-conformance",
+      "!**/assets/sdk-core",
       "!**/.expo",
       "!**/node_modules"
     ]

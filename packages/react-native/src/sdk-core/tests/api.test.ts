@@ -1,0 +1,195 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  clearEmbeddedData,
+  logout,
+  setAttribute,
+  setAttributes,
+  setEmbeddedData,
+  setLanguage,
+  setUserId,
+  track,
+} from "@/index";
+import { Logger } from "@/lib/common/logger";
+import { EmbeddedDataStore } from "@/lib/survey/embedded-data";
+import {
+  replayEmbeddedData,
+  sdkCore,
+  sdkCoreStorage,
+} from "@/sdk-core/sdk-core";
+import type { TAnswer } from "@/sdk-core/shell";
+
+// The component pulls in React Native views; these tests only need the methods.
+vi.mock("@/components/formbricks", () => ({ Formbricks: () => null }));
+
+const OK: TAnswer = { code: null, message: "" };
+
+describe("the public API", () => {
+  let call: ReturnType<typeof vi.spyOn>;
+  let globalError: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    call = vi.spyOn(sdkCore, "call").mockResolvedValue(OK);
+    globalError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    vi.spyOn(Logger.getInstance(), "debug").mockImplementation(() => undefined);
+    vi.spyOn(Logger.getInstance(), "error").mockImplementation(() => undefined);
+    EmbeddedDataStore.getInstance().clearEmbeddedData();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("each method sends its command and resolves once SDK Core answered", async () => {
+    await track("clicked");
+    await setLanguage("de");
+    await logout();
+
+    expect(call.mock.calls).toEqual([
+      ["track", { code: "clicked" }],
+      ["setLanguage", { language: "de" }],
+      ["logout", {}],
+    ]);
+  });
+
+  test("attributes go out as JSON, a Date as an ISO string", async () => {
+    await setAttribute("signedUp", new Date("2026-01-02T03:04:05.000Z"));
+    await setAttributes({ plan: "pro", seats: 4 });
+
+    expect(call.mock.calls).toEqual([
+      [
+        "setAttributes",
+        { attributes: { signedUp: "2026-01-02T03:04:05.000Z" } },
+      ],
+      ["setAttributes", { attributes: { plan: "pro", seats: 4 } }],
+    ]);
+  });
+
+  test("a failed command is logged as before, and never rejects", async () => {
+    call.mockResolvedValueOnce({ code: "network_error", message: "offline" });
+    call.mockResolvedValueOnce({
+      code: "invalid_input",
+      message: "no such code",
+    });
+    call.mockResolvedValueOnce({ code: "forbidden", message: "no" });
+    call.mockResolvedValueOnce({ code: "unsupported", message: "new" });
+
+    await expect(setUserId("u1")).resolves.toBeUndefined();
+    await track("nope");
+    await setLanguage("de");
+    await logout();
+
+    expect(globalError.mock.calls).toEqual([
+      [
+        "🧱 Formbricks - Global error: ",
+        { code: "network_error", message: "offline", status: 0 },
+      ],
+      [
+        "🧱 Formbricks - Global error: ",
+        { code: "invalid_code", message: "no such code" },
+      ],
+      [
+        "🧱 Formbricks - Global error: ",
+        { code: "forbidden", message: "no", status: 403 },
+      ],
+      [
+        "🧱 Formbricks - Global error: ",
+        { code: "bad_request", message: "new", status: 400 },
+      ],
+    ]);
+  });
+
+  test("invalid input to anything but track is a missing field", async () => {
+    call.mockResolvedValueOnce({ code: "invalid_input", message: "empty" });
+
+    await setUserId("");
+
+    expect(globalError).toHaveBeenCalledWith("🧱 Formbricks - Global error: ", {
+      code: "missing_field",
+      field: "setUserId",
+    });
+  });
+
+  test("a call that ran before setup is skipped quietly, as before", async () => {
+    call.mockResolvedValueOnce({ code: "not_setup", message: "not set up" });
+    call.mockResolvedValueOnce({ code: "dropped", message: "too many" });
+
+    await track("early");
+    await track("early");
+
+    expect(globalError).not.toHaveBeenCalled();
+    expect(Logger.getInstance().debug).toHaveBeenCalledWith(
+      "track skipped: not set up",
+    );
+  });
+
+  describe("Embedded Data", () => {
+    test("is kept before SDK Core runs and replayed to each new copy", () => {
+      vi.spyOn(sdkCore, "isReady").mockReturnValue(false);
+
+      setEmbeddedData({
+        plan: "pro",
+        at: new Date("2026-01-01T00:00:00.000Z"),
+      });
+
+      expect(call).not.toHaveBeenCalled();
+      expect(replayEmbeddedData()).toEqual([
+        [
+          "setEmbeddedData",
+          { data: { plan: "pro", at: "2026-01-01T00:00:00.000Z" } },
+        ],
+      ]);
+    });
+
+    test("an empty bag replays nothing", () => {
+      expect(replayEmbeddedData()).toEqual([]);
+    });
+
+    test("goes to a running SDK Core at once, changes only", () => {
+      vi.spyOn(sdkCore, "isReady").mockReturnValue(true);
+
+      setEmbeddedData({ plan: "pro", gone: null, skipped: undefined });
+      clearEmbeddedData("plan");
+      clearEmbeddedData();
+      clearEmbeddedData(undefined as unknown as string);
+
+      expect(call.mock.calls).toEqual([
+        ["setEmbeddedData", { data: { plan: "pro", gone: null } }],
+        ["clearEmbeddedData", { key: "plan" }],
+        ["clearEmbeddedData", {}],
+      ]);
+    });
+
+    test("is cleared on logout and when another user signs in, as SDK Core clears its own", async () => {
+      vi.spyOn(sdkCore, "isReady").mockReturnValue(false);
+      const saved = (userId: string | null) =>
+        vi
+          .spyOn(sdkCoreStorage, "latest")
+          .mockReturnValue(JSON.stringify({ user: { data: { userId } } }));
+
+      setEmbeddedData({ plan: "pro" });
+      saved("u1");
+      await setUserId("u1");
+      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({
+        plan: "pro",
+      });
+
+      saved(null);
+      await setUserId("u2");
+      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({
+        plan: "pro",
+      });
+
+      saved("u2");
+      await setUserId("u3");
+      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({});
+
+      setEmbeddedData({ plan: "pro" });
+      vi.spyOn(sdkCoreStorage, "latest").mockReturnValue("not json");
+      await setUserId("u4");
+      await logout();
+      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({});
+    });
+  });
+});

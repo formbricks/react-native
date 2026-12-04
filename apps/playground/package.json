@@ -4,8 +4,8 @@
   "main": "index.ts",
   "scripts": {
     "dev": "expo start --reset-cache",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
     "clean": "rimraf .turbo node_modules .expo",
     "build": "expo export --no-bytecode",
     "check-types": "tsc --noEmit",

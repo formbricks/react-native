@@ -1,5 +1,4 @@
 import { Logger } from "@/lib/common/logger";
-import type { TIngestedFieldsRecord } from "@/types/response";
 
 /** What a host app may hand to `setEmbeddedData`. `null` removes the key; `undefined` is a no-op. */
 export type TEmbeddedDataInput = Record<
@@ -7,18 +6,25 @@ export type TEmbeddedDataInput = Record<
   string | number | boolean | Date | null | undefined
 >;
 
+/** Embedded Data as SDK Core's `setEmbeddedData` takes it. */
+export type TEmbeddedDataChanges = Record<
+  string,
+  string | number | boolean | null
+>;
+
 /**
  * The in-memory Embedded Data bag (ENG-1844/2472): context a host app attaches to future responses
  * without tying it to a trigger — `setEmbeddedData({ screen: "checkout" })` once, instead of
  * repeating the same values on every possible `track()` call. Mirrors js-core's store so the web and
- * mobile SDKs behave identically, key for key.
+ * mobile SDKs behave identically, key for key. SDK Core holds the bag too, in memory only, so it
+ * loses it whenever `<Formbricks />` remounts; this copy is replayed to each new SDK Core.
  *
  * Lifetime rules, all deliberate:
  *
  * - **In-memory, process scoped, never persisted.** Not `RNConfig`: that class writes to async
  *   storage, and persisting this bag would blur the Embedded Data ↔ contact-attribute boundary and
  *   create a stale-data / PII-at-rest surface. A cold app start begins empty; the host re-pushes.
- * - **Snapshot at display, then frozen.** `SurveyWebView` copies the bag into the survey's
+ * - **Snapshot at display, then frozen.** SDK Core copies the bag into the survey's
  *   `hiddenFieldsRecord` when the survey is shown; a later `setEmbeddedData` affects the next
  *   response, never the one on screen.
  * - **No filtering here.** The SDK is a dumb pipe: the renderer applies the ingest contract —
@@ -47,8 +53,10 @@ export class EmbeddedDataStore {
    * The `undefined` no-op is a documented promise, not an accident: a host that builds the object
    * from its own state passes every field unconditionally, so a key that is absent on the current
    * screen arrives as `undefined` and must not clear the value a previous screen set.
+   *
+   * Returns the accepted changes as SDK Core takes them: JSON values, `null` for a removed key.
    */
-  public setEmbeddedData(data: TEmbeddedDataInput): void {
+  public setEmbeddedData(data: TEmbeddedDataInput): TEmbeddedDataChanges {
     // Guarded rather than thrown: this is a synchronous entry point outside the command queue's
     // shield, and a host can legitimately hand over a value that was not there. A broken host build
     // is a worse failure than a skipped write. An array is refused too (`typeof [] === "object"`):
@@ -57,24 +65,23 @@ export class EmbeddedDataStore {
       Logger.getInstance().error(
         `setEmbeddedData: expected an object, got ${data === null ? "null" : typeof data} — nothing was set`,
       );
-      return;
+      return {};
     }
 
     const set: string[] = [];
     const removed: string[] = [];
+    const accepted: TEmbeddedDataChanges = {};
 
     for (const [key, value] of Object.entries(data)) {
       if (value === undefined) continue;
       if (value === null) {
         this.data.delete(key);
         removed.push(key);
+        accepted[key] = null;
         continue;
       }
       // Refused rather than stored: `toISOString()` throws a RangeError on an invalid Date, and
-      // `getSnapshot` runs inside the effect that displays the survey — so one `new Date("nope")`
-      // from host code would cost the survey, not the field. This guard exists here and not in
-      // js-core because serializing the Date is this SDK's own step: js-core hands the Date object
-      // straight to the renderer, which coerces it. Never fatal, always logged.
+      // serializing the Date for SDK Core is this SDK's own step. Never fatal, always logged.
       if (value instanceof Date && Number.isNaN(value.getTime())) {
         Logger.getInstance().error(
           `setEmbeddedData: "${key}" is an invalid Date — the key was skipped`,
@@ -83,6 +90,7 @@ export class EmbeddedDataStore {
       }
       this.data.set(key, value);
       set.push(key);
+      accepted[key] = value instanceof Date ? value.toISOString() : value;
     }
 
     // A success trace, because the bag is otherwise invisible: it lives in memory (nothing in async
@@ -95,6 +103,7 @@ export class EmbeddedDataStore {
     Logger.getInstance().debug(
       `setEmbeddedData: set [${set.join(", ")}]${removedSegment} — the bag now holds [${[...this.data.keys()].join(", ")}]. Keys land on a response only if the survey declares them as ingested Embedded Data fields.`,
     );
+    return accepted;
   }
 
   /**
@@ -129,19 +138,10 @@ export class EmbeddedDataStore {
   }
 
   /**
-   * A detached copy for the display-time snapshot: mutating the bag after a survey rendered must not
-   * reach that survey's response. `Object.fromEntries` defines own properties, so a `__proto__` key
-   * survives the conversion as data.
-   *
-   * Dates are serialized here rather than at the JSON boundary: `renderHtml` stringifies the props
-   * blob, and an ISO 8601 string is exactly what the renderer's ingest contract accepts for a `date`
-   * field. `setEmbeddedData` refuses an invalid Date, so `toISOString` here cannot throw.
-   *
-   * The return type spells booleans rather than asserting them away: the bag really does hold them,
-   * the renderer's contract really does accept them, and only the legacy `TResponseData` could not
-   * say so.
+   * A detached copy of the whole bag, as JSON values, for the replay to a new SDK Core.
+   * `Object.fromEntries` defines own properties, so a `__proto__` key survives as data.
    */
-  public getSnapshot(): TIngestedFieldsRecord {
+  public getSnapshot(): Record<string, string | number | boolean> {
     return Object.fromEntries(
       Array.from(this.data, ([key, value]) => [
         key,

@@ -235,3 +235,33 @@ describe("the debug success trace — the bag's only success feedback", () => {
     expect(mockLogger.debug).not.toHaveBeenCalled();
   });
 });
+
+describe("what goes on to SDK Core", () => {
+  test("setEmbeddedData returns the accepted changes as JSON values, null for a removal", () => {
+    const store = EmbeddedDataStore.getInstance();
+    store.clearEmbeddedData();
+
+    const accepted = store.setEmbeddedData({
+      plan: "pro",
+      at: new Date("2026-08-20T10:00:00.000Z"),
+      bad: new Date("nope"),
+      gone: null,
+      skipped: undefined,
+    });
+
+    expect(accepted).toEqual({
+      plan: "pro",
+      at: "2026-08-20T10:00:00.000Z",
+      gone: null,
+    });
+  });
+
+  test("a refused argument accepts nothing", () => {
+    const store = EmbeddedDataStore.getInstance();
+    store.clearEmbeddedData();
+
+    expect(
+      store.setEmbeddedData(null as unknown as Record<string, string>),
+    ).toEqual({});
+  });
+});

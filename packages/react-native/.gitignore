@@ -26,3 +26,5 @@ yarn-error.log*
 
 # turbo
 .turbo
+# The playground's conformance build (vite --mode conformance); never published
+dist-conformance

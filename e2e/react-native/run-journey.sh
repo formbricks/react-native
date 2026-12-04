@@ -54,7 +54,7 @@ case "${command}" in
     : "${E2E_USER_ID:?set E2E_USER_ID to the userId the journey identifies as}"
     : "${E2E_FEEDBACK:?set E2E_FEEDBACK to the open-text answer the journey types}"
     echo "==> Running the golden journey on ${platform} against ${E2E_APP_URL}" >&2
-    pnpm exec detox test --configuration "${configuration}" --retries 1 --cleanup
+    pnpm exec detox test --configuration "${configuration}" --retries 1 --cleanup e2e/golden-journey.e2e.js
     ;;
   *)
     echo "usage: $0 android|ios build|test" >&2
