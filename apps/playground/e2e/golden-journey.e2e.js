@@ -44,8 +44,9 @@ const TRACK_RETRY_INTERVAL_MS = 10_000;
 const STEP_TIMEOUT_MS = 30_000;
 const RESPONSE_TIMEOUT_MS = 60_000;
 
-// The SDK's WebView is the only one in the app, so `web` needs no matcher.
-const webElement = (matcher) => web.element(matcher);
+// The survey's WebView, by its testID: SDK Core runs in a second, 0×0 WebView.
+const SURVEY_WEBVIEW = by.id("formbricks-survey-webview");
+const webElement = (matcher) => web(SURVEY_WEBVIEW).element(matcher);
 
 const expectStatus = (text) =>
   waitFor(element(by.id("status")))
@@ -93,14 +94,12 @@ const read = async (matcher, fn, args = []) => {
  * - `typeInto` types into a survey text field. Android: Espresso-Web's key events. iOS: Detox's
  *   web typing left the field empty, so the value is set the way the browser does it and an input
  *   event follows, which is what the renderer listens to.
- * - `webViewClass`: the native class of the survey's WebView.
  */
 const PLATFORMS = {
   android: {
     afterFill: async () => {},
     press: (matcher) => webElement(matcher).tap(),
     typeInto: (matcher, text) => webElement(matcher).replaceText(text),
-    webViewClass: "android.webkit.WebView",
   },
   ios: {
     afterFill: (testID) => element(by.id(testID)).tapReturnKey(),
@@ -116,7 +115,6 @@ const PLATFORMS = {
         }`,
         [text],
       ),
-    webViewClass: "WKWebView",
   },
 };
 
@@ -133,12 +131,11 @@ const press = (matcher) => platform().press(matcher);
 const typeInto = (matcher, text) => platform().typeInto(matcher, text);
 
 /**
- * Passes only once no WebView is on screen (the survey's is the only one). A native query, so a
+ * Passes only once the survey's WebView is gone. A native query, so a
  * failed web query is never mistaken for a closed survey, and errors such as the app being gone
  * propagate.
  */
-const surveyIsClosed = () =>
-  expect(element(by.type(platform().webViewClass))).not.toExist();
+const surveyIsClosed = () => expect(element(SURVEY_WEBVIEW)).not.toExist();
 
 const SETTLE_MS = 2_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -148,7 +145,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * WebView is still being created can take the app down on a cold Android emulator.
  */
 const surveyIsOpen = async () => {
-  await expect(element(by.type(platform().webViewClass))).toExist();
+  await expect(element(SURVEY_WEBVIEW)).toExist();
   await sleep(SETTLE_MS);
   await expect(webElement(by.web.xpath(NPS_9))).toExist();
 };

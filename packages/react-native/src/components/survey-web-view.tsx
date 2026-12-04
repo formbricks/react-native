@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { createAppearanceSync } from "@/components/utils/appearance-sync";
+import { parseSurveyMessage } from "@/components/utils/survey-message";
 import { getSurveyScriptUrl } from "@/components/utils/survey-script-url";
 import {
   androidKeyboardPadding,
@@ -24,25 +25,9 @@ import {
   type TResolvedAppearance,
   watchResolvedAppearance,
 } from "@/lib/common/appearance";
-import { RNConfig } from "@/lib/common/config";
 import { Logger } from "@/lib/common/logger";
-import {
-  filterSurveys,
-  getCustomCss,
-  getLanguageCode,
-  getStyling,
-} from "@/lib/common/utils";
-import { EmbeddedDataStore } from "@/lib/survey/embedded-data";
-import { SurveyStore } from "@/lib/survey/store";
-import { refreshSegmentsAfterInteraction } from "@/lib/user/interaction-refresh";
-import { type TUserState, ZJsRNWebViewOnMessageData } from "@/types/config";
-import type { TIngestedFieldsRecord } from "@/types/response";
-import type { SurveyContainerProps, TSurvey } from "@/types/survey";
 
 const logger = Logger.getInstance();
-logger.configure({ logLevel: __DEV__ ? "debug" : "error" });
-
-const surveyStore = SurveyStore.getInstance();
 
 /** Switches the open survey's appearance; `undefined` means there is nothing to send. */
 const injectAppearance = (
@@ -56,37 +41,41 @@ const injectAppearance = (
   );
 };
 
+/**
+ * Reports what the survey page did, as the bridge's `survey.*` message type, or `survey.rendered`,
+ * which only the shell hears (it stops the render timer).
+ */
+export type TSurveyEventReporter = (
+  type: string,
+  extra?: { responseId?: string; reason?: string },
+) => void;
+
 interface SurveyWebViewProps {
-  readonly survey: TSurvey;
+  /** SDK Core's `survey.show` props, passed to the renderer unchanged. */
+  readonly props: Record<string, unknown>;
+  readonly onEvent: TSurveyEventReporter;
 }
 
-export function SurveyWebView(props: SurveyWebViewProps): JSX.Element | null {
+/**
+ * Shows the survey SDK Core asked for and reports what the page does. SDK Core decided everything
+ * else (delay, language, styling, Embedded Data); the props go to the renderer as they came, except
+ * `appearance`, which the shell resolves (`system` follows the app's own theme).
+ */
+export function SurveyWebView({
+  props,
+  onEvent,
+}: SurveyWebViewProps): JSX.Element {
   const webViewRef = useRef<WebView>(null);
   /** The no-overlay host area, measured for the Android keyboard padding; never padded itself. */
   const hostRef = useRef<View>(null);
-  const [isSurveyRunning, setIsSurveyRunning] = useState(false);
-  const [showSurvey, setShowSurvey] = useState(false);
-  const [appConfig, setAppConfig] = useState<RNConfig | null>(null);
-  const [languageCode, setLanguageCode] = useState("default");
   /**
-   * The Embedded Data bag, snapshotted at the moment the survey is shown and frozen for the rest of
-   * its life (ENG-1844). Held in state rather than read inline in the render pass on purpose: the
-   * html string below is an *input* to the WebView, so reading a mutable bag while rendering would
-   * let a later `setEmbeddedData` rewrite `source` and reload the WebView mid-survey — losing the
-   * respondent's answers. A later write therefore reaches the next response, never this one.
-   *
-   * Set in the same update as `setShowSurvey(true)`, which is the delay-aware display moment
-   * js-core snapshots at too (it builds its own bag inside the delay timeout).
+   * The appearance the survey opens with, frozen at display: it feeds `source`, and a change to
+   * `source` reloads the WebView and loses the respondent's answers. Later changes reach the open
+   * survey through `injectJavaScript` below instead.
    */
-  const [embeddedDataSnapshot, setEmbeddedDataSnapshot] =
-    useState<TIngestedFieldsRecord>({});
-  /**
-   * The appearance the survey opens with, frozen at display like the Embedded Data bag: it feeds
-   * `source`, and a change to `source` reloads the WebView and loses the respondent's answers. Later
-   * changes reach the open survey through `injectJavaScript` below instead.
-   */
-  const [initialAppearance, setInitialAppearance] =
-    useState<TResolvedAppearance>("light");
+  const [initialAppearance] = useState<TResolvedAppearance>(() =>
+    resolveAppearance(getAppearance()),
+  );
   /** The card's state as the renderer reports it; see `TCardState` for why it has three values. */
   const [cardState, setCardState] = useState<TCardState>(undefined);
   /** The area a no-overlay survey renders over, so the WebView keeps exactly that size. */
@@ -114,148 +103,38 @@ export function SurveyWebView(props: SurveyWebViewProps): JSX.Element | null {
     };
   }, []);
 
-  // Switches an open survey in place. The listeners live only while a survey is shown, so a closed
-  // survey holds none. The first callback repeats the value the survey opened with; skipped.
-  // Changes made before the renderer exists wait for its `onSurveyRendered` message (see
+  // Switches an open survey in place. The first callback repeats the value the survey opened with;
+  // skipped. Changes made before the renderer exists wait for its `onSurveyRendered` message (see
   // `createAppearanceSync`), or they would be dropped and then deduplicated forever.
   const appearanceSyncRef = useRef(createAppearanceSync());
 
   useEffect(() => {
-    if (!showSurvey) return;
     const appearanceSync = appearanceSyncRef.current;
     appearanceSync.reset(initialAppearance); // the value baked into the HTML
     return watchResolvedAppearance((resolved) => {
       injectAppearance(webViewRef.current, appearanceSync.onChange(resolved));
     });
-  }, [showSurvey, initialAppearance]);
+  }, [initialAppearance]);
 
-  useEffect(() => {
-    const fetchConfig = async (): Promise<void> => {
-      const config = await RNConfig.getInstance();
-      setAppConfig(config);
-    };
-
-    void fetchConfig();
-  }, []);
-
-  const isMultiLanguageSurvey = props.survey.languages.length > 1;
-
-  useEffect(() => {
-    if (!appConfig) {
-      return;
-    }
-
-    const language = appConfig.get().user.data.language;
-
-    if (isMultiLanguageSurvey) {
-      const displayLanguage = getLanguageCode(props.survey, language);
-      if (!displayLanguage) {
-        logger.debug(
-          `Survey "${props.survey.id}" is not available in specified language.`,
-        );
-        setIsSurveyRunning(false);
-        setShowSurvey(false);
-        surveyStore.resetSurvey();
-        return;
-      }
-      setLanguageCode(displayLanguage);
-      setIsSurveyRunning(true);
-    } else {
-      setIsSurveyRunning(true);
-    }
-  }, [isMultiLanguageSurvey, props.survey, appConfig]);
-
-  useEffect(() => {
-    if (!isSurveyRunning) {
-      setShowSurvey(false);
-      return;
-    }
-
-    /**
-     * Shows the survey, taking the Embedded Data snapshot in the same update.
-     *
-     * Both calls belong together and in this order: React batches them into one render, so the
-     * WebView mounts with the bag already frozen rather than mounting empty and re-rendering with
-     * it — which would change `source` and reload the survey. Called directly, or from the delay
-     * timeout below, so the snapshot is always taken at the moment the survey actually appears.
-     */
-    const display = (): void => {
-      setEmbeddedDataSnapshot(EmbeddedDataStore.getInstance().getSnapshot());
-      setInitialAppearance(resolveAppearance(getAppearance()));
-      setShowSurvey(true);
-    };
-
-    if (props.survey.delay) {
-      logger.debug(
-        `Delaying survey "${props.survey.id}" by ${String(props.survey.delay)} seconds`,
-      );
-      const timerId = setTimeout(display, props.survey.delay * 1000);
-
-      return () => {
-        clearTimeout(timerId);
-      };
-    }
-
-    display();
-  }, [props.survey.delay, isSurveyRunning, props.survey.id]);
-
-  if (!appConfig) {
-    return null;
-  }
-
-  const settings = appConfig.get().workspace.data.settings;
-  const styling = getStyling(settings, props.survey);
-  const isBrandingEnabled = settings.inAppSurveyBranding;
-
+  const appUrl = typeof props.appUrl === "string" ? props.appUrl : "";
+  const isPassThrough = (props.overlay ?? "none") === "none";
   const onCloseSurvey = (): void => {
-    const { workspace, user: userState } = appConfig.get();
-    const filteredSurveys = filterSurveys(workspace, userState);
-
-    appConfig.update({
-      ...appConfig.get(),
-      workspace,
-      user: userState,
-      filteredSurveys,
-    });
-
-    surveyStore.resetSurvey();
-    setShowSurvey(false);
+    onEvent("survey.closed");
   };
-
-  const surveyPlacement =
-    props.survey.projectOverwrites?.placement ?? settings.placement;
-  const clickOutside =
-    props.survey.projectOverwrites?.clickOutsideClose ??
-    settings.clickOutsideClose;
-  const overlay = props.survey.projectOverwrites?.overlay ?? settings.overlay;
-  const appUrl = appConfig.get().appUrl;
-
-  const isPassThrough = (overlay ?? "none") === "none";
 
   const webView = (
     <WebView
       ref={webViewRef}
-      originWhitelist={["https://*", "http://*"]}
+      testID="formbricks-survey-webview"
+      // Every URL passes here, so none reaches `Linking` without `openExternalUrl` deciding.
+      originWhitelist={["*"]}
       source={{
         html: renderHtml({
-          workspaceId: appConfig.get().workspaceId,
-          contactId: appConfig.get().user.data.contactId ?? undefined,
-          survey: props.survey,
-          isBrandingEnabled,
-          styling,
-          languageCode,
-          placement: surveyPlacement,
-          appUrl,
-          clickOutside,
-          overlay,
-          isWebEnvironment: false,
+          ...props,
+          // The one prop the shell changes: only the shell sees the app's theme, so it resolves
+          // `system` to light or dark here.
           appearance: initialAppearance,
-          customCss: getCustomCss(settings, props.survey),
-          // Passed straight through, unfiltered: the Embedded Data ingest contract lives in
-          // the renderer (ENG-1845/2472), so all four mobile SDKs inherit the same allow-list,
-          // coercion and size rules without each shipping a copy. The renderer drops unknown
-          // and locked keys and logs what it refused; the server re-runs all of it on ingest.
-          hiddenFieldsRecord: embeddedDataSnapshot,
+          isWebEnvironment: false,
         }),
       }}
       style={styles.webView}
@@ -274,19 +153,30 @@ export function SurveyWebView(props: SurveyWebViewProps): JSX.Element | null {
         void openExternalUrl(event.url);
         return false;
       }}
+      onError={() => {
+        onEvent("survey.failed", { reason: "the survey page failed to load" });
+      }}
+      // Fires for the main document only, on both platforms.
+      onHttpError={(event) => {
+        onEvent("survey.failed", {
+          reason: `the survey page failed to load (HTTP ${event.nativeEvent.statusCode.toString()})`,
+        });
+      }}
+      onRenderProcessGone={() => {
+        onEvent("survey.failed", {
+          reason: "the survey WebView's render process ended",
+        });
+      }}
+      onContentProcessDidTerminate={() => {
+        onEvent("survey.failed", {
+          reason: "the survey WebView's content process ended",
+        });
+      }}
       onMessage={(event: WebViewMessageEvent) => {
-        try {
-          const { data } = event.nativeEvent;
-          const unvalidatedMessage = JSON.parse(data) as {
-            type: string;
-            data: unknown;
-          };
-
-          // Handled before the strict schema below, which would reject this message.
-          if (
-            (unvalidatedMessage as { onSurveyRendered?: unknown })
-              .onSurveyRendered === true
-          ) {
+        const message = parseSurveyMessage(event.nativeEvent.data);
+        switch (message?.kind) {
+          case "rendered":
+            onEvent("survey.rendered");
             injectAppearance(
               webViewRef.current,
               appearanceSyncRef.current.onRendered(
@@ -294,10 +184,8 @@ export function SurveyWebView(props: SurveyWebViewProps): JSX.Element | null {
               ),
             );
             return;
-          }
-
-          if (unvalidatedMessage.type === "CardRect") {
-            const card = parseCardRectMessage(unvalidatedMessage.data);
+          case "cardRect": {
+            const card = parseCardRectMessage(message.data);
             if (card === undefined) {
               logger.error("Error parsing card rect from WebView.");
               return;
@@ -305,121 +193,35 @@ export function SurveyWebView(props: SurveyWebViewProps): JSX.Element | null {
             setCardState(card);
             return;
           }
-
-          // debugger
-          if (unvalidatedMessage.type === "Console") {
+          case "console":
             if (__DEV__) {
-              console.info(
-                `[Console] ${JSON.stringify(unvalidatedMessage.data)}`,
-              );
+              console.info(`[Console] ${JSON.stringify(message.data)}`);
             }
             return;
-          }
-
-          const validatedMessage =
-            ZJsRNWebViewOnMessageData.safeParse(unvalidatedMessage);
-          if (!validatedMessage.success) {
-            logger.error("Error parsing message from WebView.");
+          case "displayCreated":
+            onEvent("survey.displayCreated");
             return;
-          }
-
-          const {
-            onClose,
-            onDisplayCreated,
-            onFinished,
-            onOpenExternalURL,
-            onOpenExternalURLParams,
-            onResponseCreated,
-          } = validatedMessage.data;
-          if (onDisplayCreated) {
-            const existingDisplays = appConfig.get().user.data.displays;
-            const newDisplay = {
-              surveyId: props.survey.id,
-              createdAt: new Date(),
-            };
-
-            const displays = [...existingDisplays, newDisplay];
-            const previousConfig = appConfig.get();
-
-            const updatedUserState = {
-              ...previousConfig.user,
-              data: {
-                ...previousConfig.user.data,
-                displays,
-                lastDisplayAt: new Date(),
-              },
-            };
-
-            const filteredSurveys = filterSurveys(
-              previousConfig.workspace,
-              updatedUserState,
-            );
-
-            appConfig.update({
-              ...previousConfig,
-              workspace: previousConfig.workspace,
-              user: updatedUserState,
-              filteredSurveys,
+          case "responseCreated":
+            onEvent("survey.responseCreated", {
+              responseId: message.responseId,
             });
-
-            // A new display can flip "have seen X" / "have not seen X" segments. The
-            // optimistic update above keeps recontact/display-cap correct locally; this
-            // pulls fresh `segments` (gated + coalesced) so interaction targeting is
-            // current by the time this survey closes and the next trigger evaluates.
-            refreshSegmentsAfterInteraction(
-              previousConfig.user.data.userId,
-              props.survey,
-              "onDisplay",
-            );
-          }
-          if (onResponseCreated) {
-            const responses = appConfig.get().user.data.responses;
-            const newPersonState: TUserState = {
-              ...appConfig.get().user,
-              data: {
-                ...appConfig.get().user.data,
-                responses: [...responses, props.survey.id],
-              },
-            };
-
-            const filteredSurveys = filterSurveys(
-              appConfig.get().workspace,
-              newPersonState,
-            );
-
-            appConfig.update({
-              ...appConfig.get(),
-              workspace: appConfig.get().workspace,
-              user: newPersonState,
-              filteredSurveys,
-            });
-
-            // A created response flips "have started responding to X" segments. The
-            // "completed X" case is handled by onFinished below.
-            refreshSegmentsAfterInteraction(
-              appConfig.get().user.data.userId,
-              props.survey,
-              "onResponse",
-            );
-          }
-          if (onFinished) {
-            // Survey completion flips "have completed X" (and clears "have not completed
-            // X") segments. The surveys library only fires this after the finished
-            // response has been sent, so the server recompute sees finished=true.
-            refreshSegmentsAfterInteraction(
-              appConfig.get().user.data.userId,
-              props.survey,
-              "onFinished",
-            );
-          }
-          if (onOpenExternalURL && onOpenExternalURLParams?.url) {
-            void openExternalUrl(onOpenExternalURLParams.url);
-          }
-          if (onClose) {
+            return;
+          case "finished":
+            onEvent("survey.finished", { responseId: message.responseId });
+            return;
+          case "openUrl":
+            void openExternalUrl(message.url);
+            return;
+          case "close":
             onCloseSurvey();
-          }
-        } catch (error) {
-          logger.error(`Error handling WebView message: ${error as string}`);
+            return;
+          case "loadError":
+            onEvent("survey.failed", {
+              reason: "the survey renderer failed to load",
+            });
+            return;
+          default:
+            logger.error("Error parsing message from WebView.");
         }
       }}
     />
@@ -429,15 +231,9 @@ export function SurveyWebView(props: SurveyWebViewProps): JSX.Element | null {
     return (
       <Modal
         animationType="slide"
-        visible={showSurvey}
+        visible
         transparent
-        onRequestClose={() => {
-          setIsSurveyRunning(false);
-          // The same close as the survey's own X: it also clears the store, which the
-          // "already showing" guard in `triggerSurvey` reads. Leaving the survey there
-          // would block every later one until the app restarts.
-          onCloseSurvey();
-        }}
+        onRequestClose={onCloseSurvey}
       >
         <View style={styles.modalContainer}>
           <KeyboardAvoidingView
@@ -455,10 +251,7 @@ export function SurveyWebView(props: SurveyWebViewProps): JSX.Element | null {
   // native container and takes every touch however transparent it is, so it cannot let any
   // through. Here the WebView sits in a view clipped to the card (see `getPassthroughFrames`), and
   // a touch outside that clip reaches the host app.
-  if (!showSurvey) {
-    return null;
-  }
-
+  //
   // The tree shape below never changes between states — only styles do. A different shape would
   // remount the WebView, reload the survey and fire onDisplayCreated a second time.
   const frames = getPassthroughFrames(cardState, hostSize);
@@ -538,10 +331,14 @@ const isAllowedWebViewNavigation = (
   }
 };
 
-const openExternalUrl = async (candidateUrl: string): Promise<void> => {
+// Web, mail and phone links open outside; no other scheme does.
+const EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
+
+/** Exported for tests — not re-exported from the package entry point. */
+export const openExternalUrl = async (candidateUrl: string): Promise<void> => {
   try {
     const url = new URL(candidateUrl);
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
+    if (!EXTERNAL_PROTOCOLS.has(url.protocol)) {
       logger.error(
         `Blocked unsupported external URL protocol: ${url.protocol}`,
       );
@@ -568,10 +365,10 @@ const styles = StyleSheet.create({
 });
 
 /** Exported for tests — not re-exported from the package entry point. */
-export const renderHtml = (
-  options: Partial<SurveyContainerProps> & { appUrl?: string },
-): string => {
-  const surveyScriptUrl = getSurveyScriptUrl(options.appUrl);
+export const renderHtml = (options: Record<string, unknown>): string => {
+  const surveyScriptUrl = getSurveyScriptUrl(
+    typeof options.appUrl === "string" ? options.appUrl : undefined,
+  );
 
   if (!surveyScriptUrl) {
     return `
@@ -624,15 +421,16 @@ export const renderHtml = (
         window.ReactNativeWebView.postMessage(JSON.stringify({ onDisplayCreated: true }));
       };
 
-      function onResponseCreated() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({ onResponseCreated: true }));
+      // Newer renderers pass the server's response id; older ones pass none.
+      function onResponseCreated(responseId) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ onResponseCreated: true, responseId: responseId }));
       };
 
       // Fires once the finished response has been accepted by the backend — the surveys library
       // gates this on \`isResponseSendingFinished\`, and \`getSetIsResponseSendingFinished\` below
       // flips that initial state to false.
-      function onFinished() {
-        window.ReactNativeWebView.postMessage(JSON.stringify({ onFinished: true }));
+      function onFinished(responseId) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ onFinished: true, responseId: responseId }));
       };
 
       // Where the survey card is, so a no-overlay survey can let touches outside it through.
@@ -666,8 +464,8 @@ export const renderHtml = (
       script.src = ${JSON.stringify(surveyScriptUrl)};
       script.async = true;
       script.onload = () => loadSurvey();
-      script.onerror = (error) => {
-        console.error("Failed to load Formbricks Surveys library:", error);
+      script.onerror = () => {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ onLoadError: true }));
       };
 
       document.head.appendChild(script);

@@ -1,26 +1,4 @@
-export interface ResultError<T> {
-  ok: false;
-  error: T;
-}
-
-export interface ResultOk<T> {
-  ok: true;
-  value: T;
-}
-
-export type Result<T, E = Error> =
-  | { ok: true; data: T }
-  | { ok: false; error: E };
-
-export const ok = <T, E>(data: T): Result<T, E> => ({ ok: true, data });
-
-export const okVoid = <E>(): Result<void, E> => ({ ok: true, data: undefined });
-
-export const err = <E = Error>(error: E): ResultError<E> => ({
-  ok: false,
-  error,
-});
-
+// The SDK's error types. SDK Core's error codes map onto them (`src/sdk-core/commands.ts`).
 export interface ApiErrorResponse {
   code:
     | "not_found"
@@ -48,18 +26,6 @@ export interface MissingFieldError {
   field: string;
 }
 
-export interface MissingPersonError {
-  code: "missing_person";
-  message: string;
-}
-
-export interface NetworkError {
-  code: "network_error";
-  status: number;
-  message: string;
-  url: URL;
-  responseMessage: string;
-}
 export interface NotSetupError {
   code: "not_setup";
   message: string;

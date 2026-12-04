@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { getSurveyScriptUrl } from "@/components/utils/survey-script-url";
 
 describe("getSurveyScriptUrl()", () => {
@@ -36,5 +36,30 @@ describe("getSurveyScriptUrl()", () => {
 
   test("returns null for invalid URLs", () => {
     expect(getSurveyScriptUrl("not-a-url")).toBeNull();
+  });
+
+  describe("outside Expo, where React Native's own URL has no setters", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    /** Like react-native/Libraries/Blob/URL.js: getters only, so `url.pathname = …` throws. */
+    class GetterOnlyUrl {
+      constructor(private readonly url: string) {}
+      get pathname(): string {
+        return /https?:\/\/[^/]+(\/[^?#]*)?/.exec(this.url)?.[1] ?? "/";
+      }
+      toString(): string {
+        return this.url;
+      }
+    }
+
+    test("still builds the script URL", () => {
+      vi.stubGlobal("URL", GetterOnlyUrl);
+
+      expect(getSurveyScriptUrl("https://host/formbricks?x=1#y")).toBe(
+        "https://host/formbricks/js/surveys.umd.cjs",
+      );
+    });
   });
 });

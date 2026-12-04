@@ -37,12 +37,12 @@
     }
   },
   "scripts": {
-    "build": "rimraf dist build && tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && vite build && pnpm run build:dts",
-    "build:dev": "rimraf dist build && tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && vite build --mode dev && pnpm run build:dts",
+    "build": "rimraf dist dist-conformance build && tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && vite build && vite build --mode conformance && pnpm run build:dts",
+    "build:dev": "rimraf dist dist-conformance build && tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && vite build --mode dev && vite build --mode conformance && pnpm run build:dts",
     "build:dts": "api-extractor run --local && node -e \"require('node:fs').copyFileSync('dist/index.d.ts','dist/index.d.cts')\"",
     "lint": "biome check .",
-    "dev": "vite build --watch --mode dev",
-    "clean": "rimraf .turbo node_modules dist build",
+    "dev": "vite build --mode conformance && vite build --watch --mode dev",
+    "clean": "rimraf .turbo node_modules dist dist-conformance build",
     "check-types": "tsc -p tsconfig.json --noEmit",
     "api:check": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && api-extractor run",
     "api:update": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && api-extractor run --local",
@@ -51,7 +51,6 @@
     "package-check": "publint --strict && attw --pack ."
   },
   "dependencies": {
-    "@react-native-community/netinfo": "12.0.1",
     "zod": "4.6.6"
   },
   "devDependencies": {
