@@ -10,7 +10,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { Logger } from "@/lib/common/logger";
 import { SdkCoreCopyStore } from "@/sdk-core/copy-store";
-import { SdkCoreLoader } from "@/sdk-core/loader";
+import { mayDownloadFrom, SdkCoreLoader } from "@/sdk-core/loader";
 import {
   SdkCoreShell,
   type TEngineListener,
@@ -208,6 +208,8 @@ describe("SdkCoreLoader", () => {
   let notesAtStart: (string | undefined)[];
   let lines: { level: string; text: string }[];
   let running: { shell: SdkCoreShell; host: object }[];
+  /** Every URL the Loader fetched. */
+  let fetched: string[];
 
   const store = () => new SdkCoreCopyStore();
   const noteKey = () => `formbricks-sdk-core:${appUrl}:starting`;
@@ -220,6 +222,7 @@ describe("SdkCoreLoader", () => {
     engineFailure = undefined;
     notesAtStart = [];
     running = [];
+    fetched = [];
     const asBundled = fakeCopy(BUNDLED_VERSION);
     bundled = { ...asBundled, kind: "bundled" };
     vi.mocked(AsyncStorage.getItem).mockImplementation((key) =>
@@ -282,7 +285,10 @@ describe("SdkCoreLoader", () => {
     const shell = new SdkCoreShell({
       loader: new SdkCoreLoader({
         store: store(),
-        fetch: (url, init) => fetch(url, init),
+        fetch: (url, init) => {
+          fetched.push(url);
+          return fetch(url, init);
+        },
         bundled,
         sdkVersion: SDK_VERSION,
         firstStartDeadlineMs: options.firstStartDeadlineMs,
@@ -523,6 +529,63 @@ describe("SdkCoreLoader", () => {
 
       expect(infoLines()).toEqual([bundledInfo]);
       expect(logged("warn")).toContain("SDK Core 1.3.0 could not be stored");
+    });
+  });
+
+  describe("over http", () => {
+    test("an app URL that is not https never downloads and runs the bundled copy", async () => {
+      appUrl = "http://app.formbricks.test";
+      await launch();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(fetched).toEqual([]);
+      expect(infoLines()).toEqual([bundledInfo]);
+      expect(logged("debug")).toContainEqual(
+        expect.stringContaining("only over https"),
+      );
+      expect(await storedHash()).toBeUndefined();
+    });
+
+    test("a stored copy is not used for an app URL that is not https", async () => {
+      appUrl = "http://app.formbricks.test";
+      const copy = fakeCopy("1.3.0");
+      await store().saveCopy(
+        { appUrl, protocol: 1, version: "1.3.0", sha256: copy.sha256 },
+        copy.code,
+      );
+      await launch();
+
+      expect(infoLines()).toEqual([bundledInfo]);
+      expect(fetched).toEqual([]);
+    });
+
+    test("only https, or http on the device itself, may download", () => {
+      for (const origin of [
+        "https://app.formbricks.com:443",
+        "http://localhost:3000",
+        "http://127.0.0.1:80",
+        "http://app.localhost:3000",
+      ]) {
+        expect(mayDownloadFrom(origin)).toBe(true);
+      }
+      for (const origin of [
+        "http://app.formbricks.com:80",
+        "http://localhost.evil.test:80",
+        "http://127.0.0.2:80",
+        "http://10.0.2.2:3000",
+      ]) {
+        expect(mayDownloadFrom(origin)).toBe(false);
+      }
+    });
+
+    test("http on localhost still downloads, for local development", async () => {
+      appUrl = `http://localhost:${server.port.toString()}`;
+      const copy = fakeCopy("1.3.0");
+      server.serve(copy);
+      await launch();
+
+      expect(infoLines()).toEqual([info("1.3.0", "downloaded")]);
+      expect(fetched[0]).toBe(`${appUrl}/js/sdk/mobile.json`);
     });
   });
 

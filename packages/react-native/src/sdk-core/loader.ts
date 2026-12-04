@@ -36,6 +36,17 @@ const manifestCopy = z.object({
 });
 type TManifestCopy = z.infer<typeof manifestCopy>;
 
+// Plain http only on the device itself, for local development.
+const LOOPBACK_HTTP =
+  /^http:\/\/(?:localhost|127\.0\.0\.1|[^:]+\.localhost):\d+$/;
+
+/**
+ * Only an https app URL may download SDK Core or run a stored download: over http, anyone on the
+ * network could plant a copy that is saved and runs again on every later start.
+ */
+export const mayDownloadFrom = (origin: string): boolean =>
+  origin.startsWith("https://") || LOOPBACK_HTTP.test(origin);
+
 /**
  * The Loader (spec section 5): part of the shell, never of SDK Core, because SDK Core can't vouch
  * for itself and a bug in its own update code would block its own fix.
@@ -71,9 +82,18 @@ export class SdkCoreLoader implements TSdkCoreLoading {
 
   async pickCopy(appUrl: string | undefined): Promise<TSdkCoreSource> {
     const url = appUrl === undefined ? undefined : normalizedAppUrl(appUrl);
-    this.appUrl = url;
+    // Left unset when nothing may be downloaded, so no update runs after `ready` either.
+    this.appUrl = undefined;
     this.readManifestThisStart = false;
-    if (url === undefined || originOf(url) === null) return this.bundledCopy();
+    const origin = url === undefined ? null : originOf(url);
+    if (url === undefined || origin === null) return this.bundledCopy();
+    if (!mayDownloadFrom(origin)) {
+      this.logger.debug(
+        `SDK Core is downloaded only over https, and ${origin} is not: the bundled copy runs`,
+      );
+      return this.bundledCopy();
+    }
+    this.appUrl = url;
     const { store } = this.options;
     const isLaterStart = (await store.copy(url)) !== null;
     await this.forgetBadCopyFromAnotherRelease(url);
