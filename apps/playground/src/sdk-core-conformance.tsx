@@ -105,7 +105,8 @@ export function SdkCoreConformance(): JSX.Element {
         "protocol.mismatch",
         skippedTracks.length === skippedBefore + 1 && records.length === before,
       );
-      // 8, 9. never ready: every call ends as not set up within 11 s
+      // 8, 9. never ready: every call ends as not set up within 15 s. The clock starts at the
+      // restart, so it also counts the page load; the 10 s ready limit starts once the code runs.
       await clearStorage();
       await restart();
       await track("conformance:arm:never-ready");
@@ -116,7 +117,7 @@ export function SdkCoreConformance(): JSX.Element {
       verdicts.set(
         "queue.notSetup",
         skippedTracks.length === neverReadyBefore + 3 &&
-          Date.now() - started <= 11_000,
+          Date.now() - started <= 15_000,
       );
       await clearStorage();
 
