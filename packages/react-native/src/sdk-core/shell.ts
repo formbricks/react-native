@@ -9,10 +9,20 @@ const QUEUE_LIMIT = 100;
 const NO_HOST_TIMEOUT_MS = 10_000;
 /** How long a shown survey gets to report it rendered, as in the Flutter shell. */
 const SURVEY_RENDER_TIMEOUT_MS = 15_000;
+/**
+ * How long the hidden WebView gets to load its page, before any SDK Core code runs. Longer than the
+ * ready limit: a cold WebView on a slow device can take most of 10 s, and missing it leaves surveys
+ * off until the next mount.
+ */
+const PAGE_LOAD_TIMEOUT_MS = 30_000;
+/** How long a copy gets to send `ready` once its code runs. */
+const READY_TIMEOUT_MS = 10_000;
 const APP_URL_CHANGED =
   "The app URL changed. Restart the app to use the new server.";
 
 /** How SDK Core answered a call: `code` is null when it finished. */
+const seconds = (ms: number): string => (ms / 1000).toString();
+
 export interface TAnswer {
   code: string | null;
   message: string;
@@ -86,8 +96,10 @@ interface TShellOptions {
   sdkVersion: string;
   /** Commands every new copy gets first, for what SDK Core keeps only in memory. */
   replay?: () => [string, unknown][];
-  /** How long the engine gets to come up, and the copy then to send `ready`. */
+  /** How long the copy gets to send `ready` once its code runs. */
   timeoutMs?: number;
+  /** How long the engine gets to load its page, before the copy's code runs. */
+  pageLoadTimeoutMs?: number;
 }
 
 interface TCall {
@@ -107,6 +119,7 @@ type TState = "idle" | "loading" | "ready" | "broken";
  * - Each mount starts SDK Core afresh from the saved string, in the copy the Loader picks;
  *   unmounting sends `stop`. Calls wait for `ready`, up to 100 (the oldest is dropped with a warning).
  *   With no `<Formbricks />` mounted they end as `not_setup`: after 10 s, or at once on the last unmount.
+ * - The engine gets 30 s to load its page, and the copy then 10 s to send `ready`.
  * - A shown survey that doesn't render within 15 s ends as `survey.failed`.
  * - A downloaded copy that throws during start, sends no `ready` within 10 s of its code running,
  *   speaks another protocol or fails once its code runs gives way to the bundled copy in the same
@@ -309,11 +322,12 @@ export class SdkCoreShell {
     const ifCurrent = (task: () => void): void => {
       if (generation === this.generation) task();
     };
+    const pageLoadMs = this.options.pageLoadTimeoutMs ?? PAGE_LOAD_TIMEOUT_MS;
     this.arm(() => {
       this.breakDown(
-        `The engine did not start within ${this.timeoutSeconds()} s`,
+        `The engine did not start within ${seconds(pageLoadMs)} s`,
       );
-    });
+    }, pageLoadMs);
     const listener: TEngineListener = {
       // The ready timer starts only now, so a slow page load never counts against the copy.
       onCodeWillRun: () => {
@@ -322,9 +336,9 @@ export class SdkCoreShell {
           this.arm(() => {
             this.post({ type: "stop" });
             this.copyFailed(
-              `${name} sent no ready within ${this.timeoutSeconds()} s`,
+              `${name} sent no ready within ${seconds(this.readyMs())} s`,
             );
-          });
+          }, this.readyMs());
         });
       },
       onStarted: () => {
@@ -380,13 +394,13 @@ export class SdkCoreShell {
     }
   }
 
-  private arm(onTimeout: () => void): void {
+  private arm(onTimeout: () => void, ms: number): void {
     clearTimeout(this.timer);
     const generation = this.generation;
     this.timer = setTimeout(() => {
       if (generation === this.generation && this.state === "loading")
         onTimeout();
-    }, this.options.timeoutMs ?? 10_000);
+    }, ms);
   }
 
   /** The copy failed before `ready`: a downloaded one gives way to the bundled one. */
@@ -404,8 +418,8 @@ export class SdkCoreShell {
     this.run(this.options.loader.bundledCopy());
   }
 
-  private timeoutSeconds(): string {
-    return ((this.options.timeoutMs ?? 10_000) / 1000).toString();
+  private readyMs(): number {
+    return this.options.timeoutMs ?? READY_TIMEOUT_MS;
   }
 
   private startMessage(saved: string | null): Record<string, unknown> {

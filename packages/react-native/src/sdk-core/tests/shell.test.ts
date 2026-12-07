@@ -287,7 +287,7 @@ describe("SdkCoreShell", () => {
     test("the next setup tries again", async () => {
       const { shell, mount, engines } = setUp();
       await mount();
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(30_000);
 
       void shell.call("setup", { appUrl: APP_URL });
       await vi.advanceTimersByTimeAsync(0);
@@ -360,13 +360,28 @@ describe("SdkCoreShell", () => {
       const { mount, loader } = setUp({ kind: "downloaded" });
       await mount();
 
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(30_000);
 
       expect(loader.didFail).not.toHaveBeenCalled();
       expect(loader.didStop).toHaveBeenCalledTimes(1);
       expect(logger.error).toHaveBeenCalledWith(
-        "The engine did not start within 10 s. Surveys stay off until the next setup.",
+        "The engine did not start within 30 s. Surveys stay off until the next setup.",
       );
+    });
+
+    test("a slow page load (a cold WebView) still starts SDK Core", async () => {
+      const { shell, mount, engine, loader } = setUp({ kind: "downloaded" });
+      await mount();
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      engine().listener?.onCodeWillRun();
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+      engine().reply({ type: "ready", protocol: 1, coreVersion: "1.3.0" });
+
+      expect(shell.isReady()).toBe(true);
+      expect(loader.didFail).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
     });
 
     test("the copy's code runs only once the crash-guard note is written", async () => {
