@@ -9,6 +9,8 @@ const QUEUE_LIMIT = 100;
 const NO_HOST_TIMEOUT_MS = 10_000;
 /** How long a shown survey gets to report it rendered, as in the Flutter shell. */
 const SURVEY_RENDER_TIMEOUT_MS = 15_000;
+const APP_URL_CHANGED =
+  "The app URL changed. Restart the app to use the new server.";
 
 /** How SDK Core answered a call: `code` is null when it finished. */
 export interface TAnswer {
@@ -114,12 +116,16 @@ type TState = "idle" | "loading" | "ready" | "broken";
  *   again.
  */
 export class SdkCoreShell {
-  /** The app URL the latest `setup` was given. The next start of SDK Core takes it. */
+  /** The app URL the latest `setup` was given. The next start of SDK Core takes it if it's on the run's origin. */
   appUrl: string | undefined;
-  // The app URL this run of SDK Core started with: HTTP calls and the renderer are allowed on its
-  // origin only. A later `setup` with another one doesn't move it, since SDK Core refuses that setup
-  // and keeps talking to the first server.
+  // The app URL SDK Core runs with: HTTP calls and the renderer are allowed on its origin only.
+  // Another path on the same origin moves it; another origin never does in this run of the app.
   private runAppUrl: string | undefined;
+  // SDK Core keeps one server per run of the app, but each remount starts a fresh SDK Core that
+  // would take any app URL. So the shell holds the first origin for the whole run, and the last
+  // setup it let through, to set a fresh SDK Core up again when a setup for another origin comes.
+  private runOrigin: string | null = null;
+  private acceptedSetup: unknown;
 
   private state: TState = "idle";
   private readonly hosts: object[] = [];
@@ -194,6 +200,30 @@ export class SdkCoreShell {
 
   /** Sends a command; resolves with SDK Core's answer once it has really finished. */
   call(name: string, args: unknown = {}): Promise<TAnswer> {
+    if (name !== "setup") return this.enqueue(name, args);
+    if (this.isRunOrigin((args as { appUrl?: string } | null)?.appUrl)) {
+      this.acceptedSetup = args;
+      return this.enqueue(name, args);
+    }
+    this.logger.error(APP_URL_CHANGED);
+    const refused: TAnswer = {
+      code: "invalid_input",
+      message: APP_URL_CHANGED,
+    };
+    if (this.acceptedSetup === undefined) return Promise.resolve(refused);
+    return this.enqueue(name, this.acceptedSetup).then(() => refused);
+  }
+
+  /** Whether `appUrl` is on this run's server. The first one with an origin decides it. */
+  private isRunOrigin(appUrl: string | undefined): boolean {
+    const origin = originOf(appUrl);
+    // A missing or malformed app URL is SDK Core's to refuse.
+    if (origin === null) return true;
+    this.runOrigin ??= origin;
+    return origin === this.runOrigin;
+  }
+
+  private enqueue(name: string, args: unknown): Promise<TAnswer> {
     return new Promise((resolve) => {
       this.nextId += 1;
       const call: TCall = {
@@ -256,7 +286,7 @@ export class SdkCoreShell {
   private load(): void {
     this.tearDown();
     this.state = "loading";
-    this.runAppUrl = this.appUrl;
+    if (this.isRunOrigin(this.appUrl)) this.runAppUrl = this.appUrl;
     const generation = this.generation;
     const { loader } = this.options;
     void loader

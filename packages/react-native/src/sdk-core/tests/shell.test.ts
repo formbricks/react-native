@@ -593,35 +593,54 @@ describe("SdkCoreShell", () => {
       expect(shell.getView().show?.id).toBe("show-1");
     });
 
-    test("a new app URL is taken when SDK Core starts again", async () => {
+    test("a remount with another app URL keeps the first server until the app restarts", async () => {
       const other = "https://other.formbricks.test";
-      const { shell, fetch, loader, startReady } = setUp();
-      fetch.mockResolvedValue({
-        status: 200,
-        url: `${other}/x`,
-        headers: new Headers(),
-        text: () => Promise.resolve("{}"),
-      });
-      await startReady();
-      shell.appUrl = other;
+      const { shell, loader, mount, engine } = setUp();
+      void shell.call("setup", { appUrl: APP_URL, workspaceId: "w1" });
+      await mount();
       shell.unmount(host);
       await vi.advanceTimersByTimeAsync(0);
-      const engine = await startReady();
 
-      engine.reply({
-        type: "http.request",
-        id: "h1",
-        method: "GET",
-        url: `${other}/x`,
-        headers: {},
-        timeoutMs: 10_000,
-      });
+      // What <Formbricks /> does when its appUrl prop changes: set it, set up, mount again.
+      shell.appUrl = other;
+      const setup = answerOf(
+        shell.call("setup", { appUrl: other, workspaceId: "w2" }),
+      );
+      await mount();
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+      engine().reply({ type: "ready", protocol: 1, coreVersion: "0.0.1" });
+      const [command] = engine().ofType("command");
+      engine().reply({ type: "command.result", id: command?.id, ok: true });
       await vi.advanceTimersByTimeAsync(0);
 
-      expect(loader.pickCopy).toHaveBeenLastCalledWith(other);
-      expect(engine.ofType("http.response")).toMatchObject([
-        { id: "h1", status: 200 },
+      expect(loader.pickCopy).toHaveBeenLastCalledWith(APP_URL);
+      expect(command?.args).toEqual({ appUrl: APP_URL, workspaceId: "w1" });
+      expect(setup.answer).toEqual({
+        code: "invalid_input",
+        message: "The app URL changed. Restart the app to use the new server.",
+      });
+      expect(logger.error).toHaveBeenCalledWith(
+        "The app URL changed. Restart the app to use the new server.",
+      );
+    });
+
+    test("another path on the same origin is taken when SDK Core starts again", async () => {
+      const { shell, loader, startReady } = setUp();
+      void shell.call("setup", { appUrl: APP_URL });
+      await startReady();
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+
+      shell.appUrl = `${APP_URL}/formbricks`;
+      void shell.call("setup", { appUrl: `${APP_URL}/formbricks` });
+      const engine = await startReady();
+
+      expect(loader.pickCopy).toHaveBeenLastCalledWith(`${APP_URL}/formbricks`);
+      expect(engine.ofType("command").map((c) => c.args)).toEqual([
+        { appUrl: `${APP_URL}/formbricks` },
       ]);
+      expect(logger.error).not.toHaveBeenCalled();
     });
 
     test("log lines go out at their level", async () => {
