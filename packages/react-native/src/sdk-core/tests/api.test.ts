@@ -197,8 +197,31 @@ describe("the public API", () => {
       ]);
     });
 
+    test("set right after a user change, it survives and reaches SDK Core after the switch", async () => {
+      vi.spyOn(sdkCore, "isReady").mockReturnValue(true);
+      vi.spyOn(sdkCoreStorage, "isLoaded").mockReturnValue(true);
+      vi.spyOn(sdkCoreStorage, "latest").mockReturnValue(
+        JSON.stringify({ user: { data: { userId: "u1" } } }),
+      );
+
+      setEmbeddedData({ plan: "pro" });
+      const switched = setUserId("u2");
+      setEmbeddedData({ plan: "team" });
+      await switched;
+
+      expect(call.mock.calls).toEqual([
+        ["setEmbeddedData", { data: { plan: "pro" } }],
+        ["setUserId", { userId: "u2" }],
+        ["setEmbeddedData", { data: { plan: "team" } }],
+      ]);
+      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({
+        plan: "team",
+      });
+    });
+
     test("is cleared on logout and when another user signs in, as SDK Core clears its own", async () => {
       vi.spyOn(sdkCore, "isReady").mockReturnValue(false);
+      vi.spyOn(sdkCoreStorage, "isLoaded").mockReturnValue(true);
       const saved = (userId: string | null) =>
         vi
           .spyOn(sdkCoreStorage, "latest")

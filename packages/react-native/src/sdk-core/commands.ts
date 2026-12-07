@@ -62,12 +62,14 @@ export const runCommand = async (
 };
 
 /** The user ID in SDK Core's saved data (spec section 4's storage shape), if any. */
-export const savedUserId = (): string | null => {
+export const savedUserId = (
+  saved: string | null = sdkCoreStorage.latest(),
+): string | null => {
   try {
-    const saved = JSON.parse(sdkCoreStorage.latest() ?? "null") as {
+    const data = JSON.parse(saved ?? "null") as {
       user?: { data?: { userId?: unknown } };
     } | null;
-    const userId = saved?.user?.data?.userId;
+    const userId = data?.user?.data?.userId;
     return typeof userId === "string" ? userId : null;
   } catch {
     return null;

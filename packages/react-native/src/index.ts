@@ -37,15 +37,23 @@ export const track = async (name: string): Promise<void> => {
   await runCommand("track", { code: name });
 };
 
-export const setUserId = async (userId: string): Promise<void> => {
-  // SDK Core clears Embedded Data when the user changes, and so must the copy kept here. Before
-  // SDK Core first starts, nothing is read yet, so the saved user comes from storage.
-  await sdkCoreStorage.load();
-  const current = savedUserId();
+const clearIfOtherUser = (saved: string | null, userId: string): void => {
+  const current = savedUserId(saved);
   if (current && current !== userId && userId.length <= MAX_USER_ID_LENGTH) {
     EmbeddedDataStore.getInstance().clearEmbeddedData();
   }
-  await runCommand("setUserId", { userId });
+};
+
+export const setUserId = async (userId: string): Promise<void> => {
+  // SDK Core clears Embedded Data when the user changes, and so must the copy kept here: at the
+  // call, before anything async, so the command keeps its place and Embedded Data set right after
+  // it survives. Before the first read of this run the saved user isn't known yet; that read
+  // starts before the command is queued, so it sees the user from before this call.
+  const read = sdkCoreStorage.isLoaded() ? null : sdkCoreStorage.load();
+  if (read === null) clearIfOtherUser(sdkCoreStorage.latest(), userId);
+  const done = runCommand("setUserId", { userId });
+  if (read !== null) clearIfOtherUser(await read, userId);
+  await done;
 };
 
 export const setAttribute = async (

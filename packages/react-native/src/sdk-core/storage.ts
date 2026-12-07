@@ -28,6 +28,11 @@ export class SdkCoreStorage {
     return this.known;
   }
 
+  /** Whether storage was read or written yet in this run. */
+  isLoaded(): boolean {
+    return this.loaded;
+  }
+
   /** The last value read or written, without touching storage. */
   latest(): string | null {
     return this.known;
