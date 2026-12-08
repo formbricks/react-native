@@ -33,26 +33,42 @@ const toJsonAttributes = (
   return json;
 };
 
+// Embedded Data goes to a running SDK Core, and waits behind calls made before it, so a `setUserId`
+// or `logout` still waiting can't clear a later value. With nothing waiting, a copy that isn't
+// running yet gets the whole bag when it sends `ready`.
+const sendsInOrder = (): boolean =>
+  sdkCore.isReady() || sdkCore.hasWaitingCalls();
+
 export const track = async (name: string): Promise<void> => {
   await runCommand("track", { code: name });
 };
 
-const clearIfOtherUser = (saved: string | null, userId: string): void => {
+const isOtherUser = (saved: string | null, userId: string): boolean => {
   const current = savedUserId(saved);
-  if (current && current !== userId && userId.length <= MAX_USER_ID_LENGTH) {
-    EmbeddedDataStore.getInstance().clearEmbeddedData();
-  }
+  return (
+    current !== null &&
+    current !== "" &&
+    current !== userId &&
+    userId.length <= MAX_USER_ID_LENGTH
+  );
 };
 
 export const setUserId = async (userId: string): Promise<void> => {
   // SDK Core clears Embedded Data when the user changes, and so must the copy kept here: at the
   // call, before anything async, so the command keeps its place and Embedded Data set right after
   // it survives. Before the first read of this run the saved user isn't known yet; that read
-  // starts before the command is queued, so it sees the user from before this call.
+  // starts before the command is queued, so it sees the user from before this call, and only what
+  // the bag held at the call is cleared then.
+  const bag = EmbeddedDataStore.getInstance();
   const read = sdkCoreStorage.isLoaded() ? null : sdkCoreStorage.load();
-  if (read === null) clearIfOtherUser(sdkCoreStorage.latest(), userId);
+  if (read === null && isOtherUser(sdkCoreStorage.latest(), userId)) {
+    bag.clearEmbeddedData();
+  }
+  const held = bag.getSnapshot();
   const done = runCommand("setUserId", { userId });
-  if (read !== null) clearIfOtherUser(await read, userId);
+  if (read !== null && isOtherUser(await read, userId)) {
+    bag.removeUnchanged(held);
+  }
   await done;
 };
 
@@ -110,8 +126,7 @@ export const logout = async (): Promise<void> => {
  */
 export const setEmbeddedData = (data: TEmbeddedDataInput): void => {
   const accepted = EmbeddedDataStore.getInstance().setEmbeddedData(data);
-  // A copy that isn't running yet gets the whole bag when it sends `ready`.
-  if (sdkCore.isReady() && Object.keys(accepted).length > 0) {
+  if (sendsInOrder() && Object.keys(accepted).length > 0) {
     void runCommand("setEmbeddedData", { data: accepted });
   }
 };
@@ -123,7 +138,7 @@ export const setEmbeddedData = (data: TEmbeddedDataInput): void => {
  */
 export const clearEmbeddedData = (...args: [] | [key: string]): void => {
   EmbeddedDataStore.getInstance().clearEmbeddedData(...args);
-  if (!sdkCore.isReady()) return;
+  if (!sendsInOrder()) return;
   if (args.length === 0) {
     void runCommand("clearEmbeddedData", {});
   } else if (typeof args[0] === "string") {

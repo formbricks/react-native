@@ -257,6 +257,36 @@ describe("the public API", () => {
       expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({});
     });
 
+    test("set while a user change waits for SDK Core, it survives and goes after the switch", async () => {
+      vi.resetModules();
+      const storage = (
+        await import("@react-native-async-storage/async-storage")
+      ).default;
+      const api = await import("@/index");
+      const { sdkCore: freshSdkCore } = await import("@/sdk-core/sdk-core");
+      const { EmbeddedDataStore: FreshStore } = await import(
+        "@/lib/survey/embedded-data"
+      );
+      const freshCall = vi.spyOn(freshSdkCore, "call").mockResolvedValue(OK);
+      vi.spyOn(freshSdkCore, "isReady").mockReturnValue(false);
+      vi.spyOn(freshSdkCore, "hasWaitingCalls").mockReturnValue(true);
+      vi.mocked(storage.getItem).mockResolvedValue(
+        JSON.stringify({ user: { data: { userId: "u1" } } }),
+      );
+
+      api.setEmbeddedData({ plan: "pro" });
+      const switched = api.setUserId("u2");
+      api.setEmbeddedData({ plan: "team" });
+      await switched;
+
+      expect(freshCall.mock.calls).toEqual([
+        ["setEmbeddedData", { data: { plan: "pro" } }],
+        ["setUserId", { userId: "u2" }],
+        ["setEmbeddedData", { data: { plan: "team" } }],
+      ]);
+      expect(FreshStore.getInstance().getSnapshot()).toEqual({ plan: "team" });
+    });
+
     test("on a cold start, a user change still clears it: the saved user is read first", async () => {
       // Fresh modules, so nothing has been read from storage yet.
       const storage = (

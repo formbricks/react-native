@@ -138,6 +138,20 @@ export class EmbeddedDataStore {
   }
 
   /**
+   * Removes the keys `earlier` (a snapshot) holds that still have the same value: a user switch
+   * found out late clears what the bag held when it was asked for, not what was set since.
+   */
+  public removeUnchanged(
+    earlier: Record<string, string | number | boolean>,
+  ): void {
+    for (const [key, value] of Object.entries(earlier)) {
+      const current = this.data.get(key);
+      const json = current instanceof Date ? current.toISOString() : current;
+      if (current !== undefined && json === value) this.data.delete(key);
+    }
+  }
+
+  /**
    * A detached copy of the whole bag, as JSON values, for the replay to a new SDK Core.
    * `Object.fromEntries` defines own properties, so a `__proto__` key survives as data.
    */

@@ -57,6 +57,24 @@ const setUp = (
   return { shell, storage, fetch, loader, engines, engine, mount, startReady };
 };
 
+/** Lets a started engine run the code and SDK Core answer `ready`. */
+const readyUp = async (engine: FakeEngine): Promise<void> => {
+  engine.listener?.onCodeWillRun();
+  engine.listener?.onStarted();
+  await vi.advanceTimersByTimeAsync(0);
+  engine.reply({ type: "ready", protocol: 1, coreVersion: "0.0.1" });
+};
+
+const commandNames = (engine: FakeEngine): unknown[] =>
+  engine.ofType("command").map((command) => command.name);
+
+/** SDK Core answers every command sent so far. */
+const answerAll = (engine: FakeEngine): void => {
+  for (const command of engine.ofType("command")) {
+    engine.reply({ type: "command.result", id: command.id, ok: true });
+  }
+};
+
 /** Collects a call's answer once it comes. */
 const answerOf = (promise: Promise<TAnswer>): { answer: TAnswer | null } => {
   const box: { answer: TAnswer | null } = { answer: null };
@@ -327,6 +345,41 @@ describe("SdkCoreShell", () => {
       expect(logger.error).toHaveBeenCalledWith("SDK Core threw: later");
     });
 
+    test("an engine that dies after ready starts again once, set up as before, and resends an unanswered logout", async () => {
+      const { shell, engines, engine, startReady } = setUp();
+      const first = await startReady();
+      void shell.call("setup", { appUrl: APP_URL });
+      answerAll(first);
+      const logout = answerOf(shell.call("logout"));
+
+      first.listener?.onFailure("the WebView's content process ended");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(logout.answer?.code).toBe("not_setup");
+      expect(engines).toHaveLength(2);
+      await readyUp(engine());
+      expect(commandNames(engine())).toEqual(["setup", "logout"]);
+
+      engine().listener?.onFailure("the WebView's content process ended again");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shell.getView().engine).toBeNull();
+    });
+
+    test("a logout with no SDK Core to run it removes the saved state", async () => {
+      const { shell, storage, mount, engine } = setUp({ saved: "user-1" });
+      await mount();
+      const waiting = answerOf(shell.call("logout"));
+      engine().listener?.onFailure("the WebView went away");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting.answer?.code).toBe("not_setup");
+      expect(storage.value).toBeNull();
+
+      storage.value = "user-1";
+      const whileBroken = answerOf(shell.call("logout"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(whileBroken.answer?.code).toBeNull();
+      expect(storage.value).toBeNull();
+    });
+
     test("an engine that fails ends the waiting calls", async () => {
       const { shell, mount, engine } = setUp();
       const waiting = answerOf(shell.call("track", { code: "a" }));
@@ -491,6 +544,25 @@ describe("SdkCoreShell", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       expect(engines).toHaveLength(2);
+    });
+
+    test("a component that takes over sets SDK Core up with the last setup", async () => {
+      const { shell, engine, startReady } = setUp();
+      const first = await startReady();
+      void shell.call("setup", { appUrl: APP_URL, workspaceId: "ws" });
+      answerAll(first);
+
+      shell.mount({});
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      await readyUp(engine());
+
+      expect(engine().ofType("command")).toEqual([
+        expect.objectContaining({
+          name: "setup",
+          args: { appUrl: APP_URL, workspaceId: "ws" },
+        }),
+      ]);
     });
 
     test("a late message from a stopped engine is ignored", async () => {

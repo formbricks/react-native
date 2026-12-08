@@ -20,6 +20,9 @@ const READY_TIMEOUT_MS = 10_000;
 const APP_URL_CHANGED =
   "The app URL changed. Restart the app to use the new server.";
 
+const hasLogout = (calls: Iterable<{ name: string }>): boolean =>
+  [...calls].some((call) => call.name === "logout");
+
 /** How SDK Core answered a call: `code` is null when it finished. */
 const seconds = (ms: number): string => (ms / 1000).toString();
 
@@ -139,6 +142,14 @@ export class SdkCoreShell {
   // setup it let through, to set a fresh SDK Core up again when a setup for another origin comes.
   private runOrigin: string | null = null;
   private acceptedSetup: unknown;
+  // A `<Formbricks />` that takes over as host, or an engine started again, gets no `setup` of its
+  // own: its was sent to the engine before. Then the next `ready` sends `acceptedSetup` first.
+  private setUpAgain = false;
+  // A `logout` SDK Core took but never answered before its engine went: the next engine gets it
+  // again, or the next start would bring the user back.
+  private resendLogout = false;
+  // An engine that dies after `ready` starts again once per load.
+  private mayRestart = true;
 
   private state: TState = "idle";
   private readonly hosts: object[] = [];
@@ -162,6 +173,11 @@ export class SdkCoreShell {
 
   isReady(): boolean {
     return this.state === "ready";
+  }
+
+  /** Whether calls wait for SDK Core to be ready. */
+  hasWaitingCalls(): boolean {
+    return this.waiting.length > 0;
   }
 
   isHost(host: object): boolean {
@@ -190,23 +206,21 @@ export class SdkCoreShell {
     this.post({ type: "stop" });
     if (this.source && this.state === "loading")
       this.options.loader.didStop(this.source);
+    if (hasLogout(this.inFlight.values())) this.resendLogout = true;
     this.tearDown();
     this.state = "idle";
-    for (const call of this.inFlight.values()) {
-      call.finish({
-        code: "not_setup",
-        message: "The Formbricks component unmounted",
-      });
-    }
-    this.inFlight.clear();
+    this.failInFlight("The Formbricks component unmounted");
     if (this.hosts.length > 0) {
+      this.setUpAgain = true;
       this.load();
       return;
     }
+    this.setUpAgain = false;
     // Checked a tick later: React unmounts and mounts again in one go on a prop change or in
     // StrictMode, and those calls must still go out.
     const waiting = [...this.waiting];
     void Promise.resolve().then(() => {
+      if (this.hosts.length === 0 && this.resendLogout) this.forgetSavedState();
       this.endWithoutHost(waiting, "The Formbricks component unmounted");
     });
   }
@@ -246,7 +260,10 @@ export class SdkCoreShell {
         finish: resolve,
       };
       if (name === "setup" && this.state === "broken") this.load();
-      if (this.state === "broken") {
+      if (this.state === "broken" && name === "logout") {
+        this.forgetSavedState();
+        resolve({ code: null, message: "" });
+      } else if (this.state === "broken") {
         resolve({ code: "not_setup", message: "SDK Core didn't load" });
       } else if (this.state === "ready") {
         this.send(call);
@@ -299,6 +316,7 @@ export class SdkCoreShell {
   private load(): void {
     this.tearDown();
     this.state = "loading";
+    this.mayRestart = true;
     if (this.isRunOrigin(this.appUrl)) this.runAppUrl = this.appUrl;
     const generation = this.generation;
     const { loader } = this.options;
@@ -367,10 +385,13 @@ export class SdkCoreShell {
       // Before the code ran it is the engine's failure, not the copy's.
       onFailure: (reason) => {
         ifCurrent(() => {
-          if (this.state === "loading" && this.codeIsRunning) {
-            this.copyFailed(`${name} stopped: ${reason}`);
+          const failure = `${name} stopped: ${reason}`;
+          if (this.state === "ready") {
+            this.engineDied(failure, source);
+          } else if (this.codeIsRunning) {
+            this.copyFailed(failure);
           } else {
-            this.breakDown(`${name} stopped: ${reason}`);
+            this.breakDown(failure);
           }
         });
       },
@@ -390,7 +411,12 @@ export class SdkCoreShell {
       const index = this.waiting.indexOf(call);
       if (index < 0) continue;
       this.waiting.splice(index, 1);
-      call.finish({ code: "not_setup", message });
+      if (call.name === "logout") {
+        this.forgetSavedState();
+        call.finish({ code: null, message: "" });
+      } else {
+        call.finish({ code: "not_setup", message });
+      }
     }
   }
 
@@ -437,15 +463,54 @@ export class SdkCoreShell {
     };
   }
 
+  /**
+   * The copy ran fine until its engine went (iOS ends a hidden WebView's process to get memory
+   * back, Android kills its renderer): run it again, once, set up as before.
+   */
+  private engineDied(failure: string, source: TSdkCoreSource): void {
+    if (!this.mayRestart) {
+      this.breakDown(failure);
+      return;
+    }
+    this.mayRestart = false;
+    this.logger.error(`${failure}. SDK Core starts again.`);
+    this.setUpAgain = true;
+    if (hasLogout(this.inFlight.values())) this.resendLogout = true;
+    this.failInFlight(failure);
+    this.run(source);
+  }
+
   private breakDown(reason: string): void {
     this.logger.error(`${reason}. Surveys stay off until the next setup.`);
+    const logoutLost =
+      this.resendLogout ||
+      hasLogout(this.waiting) ||
+      hasLogout(this.inFlight.values());
+    if (logoutLost) this.forgetSavedState();
     if (this.source) this.options.loader.didStop(this.source);
     this.tearDown();
     this.state = "broken";
-    for (const call of [...this.waiting, ...this.inFlight.values()]) {
+    for (const call of this.waiting) {
       call.finish({ code: "not_setup", message: reason });
     }
     this.waiting.length = 0;
+    this.failInFlight(reason);
+  }
+
+  /**
+   * A `logout` with no SDK Core to run it. 2.3 cleared the user at once; the saved string is
+   * SDK Core's and the shell can't take the user out of it alone, so all of it goes, and the next
+   * setup fetches the workspace again.
+   */
+  private forgetSavedState(): void {
+    this.resendLogout = false;
+    this.options.storage.remove();
+  }
+
+  private failInFlight(message: string): void {
+    for (const call of this.inFlight.values()) {
+      call.finish({ code: "not_setup", message });
+    }
     this.inFlight.clear();
   }
 
@@ -551,7 +616,16 @@ export class SdkCoreShell {
       `SDK Core ${version} (${kind}), protocol ${PROTOCOL.toString()}`,
     );
     if (source) this.options.loader.didStart(source);
-    for (const [name, args] of this.options.replay?.() ?? []) {
+    const setupWaits = this.waiting.some((call) => call.name === "setup");
+    const replay: [string, unknown][] = [];
+    if (this.setUpAgain && this.acceptedSetup !== undefined && !setupWaits) {
+      replay.push(["setup", this.acceptedSetup]);
+    }
+    this.setUpAgain = false;
+    if (this.resendLogout) replay.push(["logout", {}]);
+    this.resendLogout = false;
+    replay.push(...(this.options.replay?.() ?? []));
+    for (const [name, args] of replay) {
       this.nextId += 1;
       this.send({
         id: `call-${this.nextId.toString()}`,
