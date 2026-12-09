@@ -23,6 +23,11 @@ const { version, sha256 } = JSON.parse(bundledBuild) as {
  * The one shell every public method and `<Formbricks />` go through. Its Loader runs the copy the
  * app URL's server names, or the bundled one, `assets/sdk-core/mobile.umd.cjs`, whose
  * `{version, sha256}` CI checks (`scripts/sdk-core/update-bundled-sdk-core.sh`).
+ *
+ * Support window: the bundled copy exists for servers before 6.3, which serve no SDK Core to download.
+ * It also covers a first start without network and a downloaded copy that fails. Refresh it at SDK
+ * releases, not after every SDK Core change. Planned removal: Formbricks 7.0, when servers before 6.3
+ * are no longer supported.
  */
 export const sdkCore = new SdkCoreShell({
   loader: new SdkCoreLoader({
