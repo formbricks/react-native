@@ -37,6 +37,7 @@ type TRecord = { kind: string; run?: string; check?: string; ok?: boolean };
 
 const records: TRecord[] = [];
 const skippedTracks: string[] = [];
+let starts = 0;
 
 /** The results come as SDK log lines; the conformance build logs at debug. */
 const captureLogs = (): void => {
@@ -48,6 +49,7 @@ const captureLogs = (): void => {
       if (at >= 0)
         records.push(JSON.parse(line.slice(at + PREFIX.length)) as TRecord);
       if (line.includes("] - track skipped: ")) skippedTracks.push(line);
+      if (/\] - SDK Core .*, protocol \d+$/.test(line)) starts += 1;
       original(...args);
     };
   }
@@ -80,6 +82,13 @@ export function SdkCoreConformance(): JSX.Element {
     const verdicts = new Map<string, boolean>();
 
     const run = async (): Promise<void> => {
+      // Warm-up, not a check. On a cold CI simulator the first WebViews can take over 30 s to
+      // load, so SDK Core misses the shell's start limit and the first runs never happen. Once
+      // one WebView has loaded, later ones take a second or two, as on a real phone.
+      for (let tries = 0; starts === 0 && tries < 3; tries += 1) {
+        await restart();
+        await waitFor(() => starts > 0, 35_000);
+      }
       // 1. main, 2. restart, 3. removed
       await clearStorage();
       await restart();

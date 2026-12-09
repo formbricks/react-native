@@ -54,7 +54,7 @@ describe("SDK Core conformance", () => {
     await element(by.id("sdk-core-conformance-button")).tap();
 
     const result = element(by.id("sdk-core-conformance-result"));
-    await waitFor(result).not.toHaveText("running").withTimeout(180_000);
+    await waitFor(result).not.toHaveText("running").withTimeout(300_000);
     const { text } = await result.getAttributes();
     const locale = await element(by.id("hermes-intl-locale")).getAttributes();
     console.log(`${text}; ${locale.text}`);
