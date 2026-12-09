@@ -1,5 +1,5 @@
 import { Logger } from "@/lib/common/logger";
-import { sdkCore, sdkCoreStorage } from "@/sdk-core/sdk-core";
+import { sdkCore } from "@/sdk-core/sdk-core";
 import type { TAnswer } from "@/sdk-core/shell";
 import type {
   ApiErrorResponse,
@@ -59,19 +59,4 @@ export const runCommand = async (
     return;
   }
   Logger.getInstance().debug(`${name} failed: ${JSON.stringify(error)}`);
-};
-
-/** The user ID in SDK Core's saved data (spec section 4's storage shape), if any. */
-export const savedUserId = (
-  saved: string | null = sdkCoreStorage.latest(),
-): string | null => {
-  try {
-    const data = JSON.parse(saved ?? "null") as {
-      user?: { data?: { userId?: unknown } };
-    } | null;
-    const userId = data?.user?.data?.userId;
-    return typeof userId === "string" ? userId : null;
-  } catch {
-    return null;
-  }
 };

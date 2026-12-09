@@ -40,34 +40,6 @@ describe("SdkCoreStorage", () => {
     expect(AsyncStorage.setItem).toHaveBeenCalledWith(STORAGE_KEY, "3");
   });
 
-  test("remembers the latest value without reading storage", async () => {
-    const storage = new SdkCoreStorage();
-    expect(storage.latest()).toBeNull();
-
-    stored = "from disk";
-    expect(await storage.read()).toBe("from disk");
-    expect(storage.latest()).toBe("from disk");
-
-    storage.save("new");
-    expect(storage.latest()).toBe("new");
-    storage.remove();
-    expect(storage.latest()).toBeNull();
-  });
-
-  test("load reads storage only while nothing was read or written", async () => {
-    stored = "from disk";
-    const cold = new SdkCoreStorage();
-    expect(await cold.load()).toBe("from disk");
-    stored = "changed on disk";
-    expect(await cold.load()).toBe("from disk");
-    expect(AsyncStorage.getItem).toHaveBeenCalledTimes(1);
-
-    const warm = new SdkCoreStorage();
-    warm.save("sent by SDK Core");
-    expect(await warm.load()).toBe("sent by SDK Core");
-    expect(AsyncStorage.getItem).toHaveBeenCalledTimes(1);
-  });
-
   test("logs a failed write and keeps going", async () => {
     const error = vi.spyOn(Logger.getInstance(), "error");
     vi.mocked(AsyncStorage.setItem).mockRejectedValueOnce(

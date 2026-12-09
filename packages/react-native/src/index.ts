@@ -5,14 +5,10 @@ import {
 } from "@/lib/common/appearance";
 import { Logger } from "@/lib/common/logger";
 import {
-  EmbeddedDataStore,
   type TEmbeddedDataInput,
+  toEmbeddedDataChanges,
 } from "@/lib/survey/embedded-data";
-import { runCommand, savedUserId } from "@/sdk-core/commands";
-import { sdkCore, sdkCoreStorage } from "@/sdk-core/sdk-core";
-
-// SDK Core ignores a longer user ID, and keeps its Embedded Data.
-const MAX_USER_ID_LENGTH = 255;
+import { runCommand } from "@/sdk-core/commands";
 
 // An invalid Date is skipped, as `setEmbeddedData` does: `toISOString()` would throw.
 const toJsonAttributes = (
@@ -33,43 +29,12 @@ const toJsonAttributes = (
   return json;
 };
 
-// Embedded Data goes to a running SDK Core, and waits behind calls made before it, so a `setUserId`
-// or `logout` still waiting can't clear a later value. With nothing waiting, a copy that isn't
-// running yet gets the whole bag when it sends `ready`.
-const sendsInOrder = (): boolean =>
-  sdkCore.isReady() || sdkCore.hasWaitingCalls();
-
 export const track = async (name: string): Promise<void> => {
   await runCommand("track", { code: name });
 };
 
-const isOtherUser = (saved: string | null, userId: string): boolean => {
-  const current = savedUserId(saved);
-  return (
-    current !== null &&
-    current !== "" &&
-    current !== userId &&
-    userId.length <= MAX_USER_ID_LENGTH
-  );
-};
-
 export const setUserId = async (userId: string): Promise<void> => {
-  // SDK Core clears Embedded Data when the user changes, and so must the copy kept here: at the
-  // call, before anything async, so the command keeps its place and Embedded Data set right after
-  // it survives. Before the first read of this run the saved user isn't known yet; that read
-  // starts before the command is queued, so it sees the user from before this call, and only what
-  // the bag held at the call is cleared then.
-  const bag = EmbeddedDataStore.getInstance();
-  const read = sdkCoreStorage.isLoaded() ? null : sdkCoreStorage.load();
-  if (read === null && isOtherUser(sdkCoreStorage.latest(), userId)) {
-    bag.clearEmbeddedData();
-  }
-  const held = bag.getSnapshot();
-  const done = runCommand("setUserId", { userId });
-  if (read !== null && isOtherUser(await read, userId)) {
-    bag.removeUnchanged(held);
-  }
-  await done;
+  await runCommand("setUserId", { userId });
 };
 
 export const setAttribute = async (
@@ -106,7 +71,6 @@ export const setAppearance = (appearance: TAppearance): void => {
 };
 
 export const logout = async (): Promise<void> => {
-  EmbeddedDataStore.getInstance().clearEmbeddedData();
   await runCommand("logout", {});
 };
 
@@ -125,9 +89,9 @@ export const logout = async (): Promise<void> => {
  * ```
  */
 export const setEmbeddedData = (data: TEmbeddedDataInput): void => {
-  const accepted = EmbeddedDataStore.getInstance().setEmbeddedData(data);
-  if (sendsInOrder() && Object.keys(accepted).length > 0) {
-    void runCommand("setEmbeddedData", { data: accepted });
+  const changes = toEmbeddedDataChanges(data);
+  if (Object.keys(changes).length > 0) {
+    void runCommand("setEmbeddedData", { data: changes });
   }
 };
 
@@ -137,12 +101,14 @@ export const setEmbeddedData = (data: TEmbeddedDataInput): void => {
  * a full clear: the arity is forwarded, so only a literal zero-argument call wipes everything.
  */
 export const clearEmbeddedData = (...args: [] | [key: string]): void => {
-  EmbeddedDataStore.getInstance().clearEmbeddedData(...args);
-  if (!sendsInOrder()) return;
   if (args.length === 0) {
     void runCommand("clearEmbeddedData", {});
   } else if (typeof args[0] === "string") {
     void runCommand("clearEmbeddedData", { key: args[0] });
+  } else {
+    Logger.getInstance().error(
+      "clearEmbeddedData: expected a field name — nothing was cleared (call with no argument to clear everything)",
+    );
   }
 };
 

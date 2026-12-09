@@ -5,8 +5,6 @@ import type { SdkCoreStorage } from "@/sdk-core/storage";
 /** The protocol this shell speaks: SDK Core's major version. It runs only copies of it. */
 export const PROTOCOL = 1;
 const QUEUE_LIMIT = 100;
-/** How long a call waits for a `<Formbricks />` to mount before it ends as `not_setup`. */
-const NO_HOST_TIMEOUT_MS = 10_000;
 /** How long a shown survey gets to report it rendered, as in the Flutter shell. */
 const SURVEY_RENDER_TIMEOUT_MS = 15_000;
 /**
@@ -19,6 +17,12 @@ const PAGE_LOAD_TIMEOUT_MS = 30_000;
 const READY_TIMEOUT_MS = 10_000;
 const APP_URL_CHANGED =
   "The app URL changed. Restart the app to use the new server.";
+
+const RESENT_AFTER_RESTART = new Set([
+  "logout",
+  "setEmbeddedData",
+  "clearEmbeddedData",
+]);
 
 const hasLogout = (calls: Iterable<{ name: string }>): boolean =>
   [...calls].some((call) => call.name === "logout");
@@ -97,8 +101,6 @@ interface TShellOptions {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   storage: SdkCoreStorage;
   sdkVersion: string;
-  /** Commands every new copy gets first, for what SDK Core keeps only in memory. */
-  replay?: () => [string, unknown][];
   /** How long the copy gets to send `ready` once its code runs. */
   timeoutMs?: number;
   /** How long the engine gets to load its page, before the copy's code runs. */
@@ -116,12 +118,14 @@ type TState = "idle" | "loading" | "ready" | "broken";
 
 /**
  * The React Native shell around SDK Core (spec sections 3, 5 and 7). SDK Core runs in an engine the
- * mounted `<Formbricks />` hosts, and the shell does only what SDK Core asks: save a string, make
- * an HTTP call to the app URL's origin, show a survey and write a log line.
+ * mounted `<Formbricks />` hosts, and the shell does only what SDK Core asks: save a string, hold
+ * one in memory for the next copy, make an HTTP call to the app URL's origin, show a survey and
+ * write a log line.
  *
  * - Each mount starts SDK Core afresh from the saved string, in the copy the Loader picks;
- *   unmounting sends `stop`. Calls wait for `ready`, up to 100 (the oldest is dropped with a warning).
- *   With no `<Formbricks />` mounted they end as `not_setup`: after 10 s, or at once on the last unmount.
+ *   unmounting sends `stop`. Calls wait for `ready`, up to 100 (the oldest is dropped with a
+ *   warning). With no `<Formbricks />` mounted they resolve at once and wait for the next mount; a waiting
+ *   `setup` goes out first on `ready`.
  * - The engine gets 30 s to load its page, and the copy then 10 s to send `ready`.
  * - A shown survey that doesn't render within 15 s ends as `survey.failed`.
  * - A downloaded copy that throws during start, sends no `ready` within 10 s of its code running,
@@ -145,11 +149,15 @@ export class SdkCoreShell {
   // A `<Formbricks />` that takes over as host, or an engine started again, gets no `setup` of its
   // own: its was sent to the engine before. Then the next `ready` sends `acceptedSetup` first.
   private setUpAgain = false;
-  // A `logout` SDK Core took but never answered before its engine went: the next engine gets it
-  // again, or the next start would bring the user back.
-  private resendLogout = false;
+  // Calls SDK Core took but never answered before its engine went, whose effect lives only in its
+  // state: a `logout` (or the next start would bring the user back) and Embedded Data writes (SDK
+  // Core sends `memory.save` before it answers one). The next engine gets them again, in order.
+  private resend: { name: string; args: unknown }[] = [];
   // An engine that dies after `ready` starts again once per load.
   private mayRestart = true;
+  // The last `memory.save` from SDK Core: what it keeps only in memory, such as Embedded Data. The
+  // shell never reads it and never writes it to disk; each new copy gets it back in `start`.
+  private memory: string | null = null;
 
   private state: TState = "idle";
   private readonly hosts: object[] = [];
@@ -206,7 +214,7 @@ export class SdkCoreShell {
     this.post({ type: "stop" });
     if (this.source && this.state === "loading")
       this.options.loader.didStop(this.source);
-    if (hasLogout(this.inFlight.values())) this.resendLogout = true;
+    this.keepUnanswered();
     this.tearDown();
     this.state = "idle";
     this.failInFlight("The Formbricks component unmounted");
@@ -220,8 +228,11 @@ export class SdkCoreShell {
     // StrictMode, and those calls must still go out.
     const waiting = [...this.waiting];
     void Promise.resolve().then(() => {
-      if (this.hosts.length === 0 && this.resendLogout) this.forgetSavedState();
-      this.endWithoutHost(waiting, "The Formbricks component unmounted");
+      if (this.hosts.length > 0) return;
+      if (hasLogout(this.resend)) this.forgetSavedState();
+      for (const call of waiting) {
+        if (this.waiting.includes(call)) this.answerWithoutHost(call);
+      }
     });
   }
 
@@ -269,14 +280,7 @@ export class SdkCoreShell {
         this.send(call);
       } else {
         this.waiting.push(call);
-        if (this.hosts.length === 0) {
-          setTimeout(() => {
-            this.endWithoutHost(
-              [call],
-              "No Formbricks component mounted within 10 s",
-            );
-          }, NO_HOST_TIMEOUT_MS);
-        }
+        if (this.hosts.length === 0) this.answerWithoutHost(call);
         if (this.waiting.length > QUEUE_LIMIT) {
           const dropped = this.waiting.shift();
           this.logger.warn(
@@ -404,20 +408,21 @@ export class SdkCoreShell {
     });
   }
 
-  /** Ends the calls that still wait while no `<Formbricks />` is mounted. */
-  private endWithoutHost(calls: TCall[], message: string): void {
-    if (this.hosts.length > 0) return;
-    for (const call of calls) {
-      const index = this.waiting.indexOf(call);
-      if (index < 0) continue;
-      this.waiting.splice(index, 1);
-      if (call.name === "logout") {
-        this.forgetSavedState();
-        call.finish({ code: null, message: "" });
-      } else {
-        call.finish({ code: "not_setup", message });
+  /**
+   * A call that waits while no `<Formbricks />` is mounted resolves at once and stays queued for
+   * the next mount: the old SDK ran calls with no component mounted, so an app may await them on a
+   * screen without one. Its real answer is only logged. A `logout` clears the saved data now too,
+   * so the user is logged out even if the app stops before the next mount.
+   */
+  private answerWithoutHost(call: TCall): void {
+    const { name, finish } = call;
+    if (name === "logout") this.forgetSavedState();
+    finish({ code: null, message: "" });
+    call.finish = (answer) => {
+      if (answer.code !== null) {
+        this.logger.debug(`${name} failed: ${answer.code}: ${answer.message}`);
       }
-    }
+    };
   }
 
   private arm(onTimeout: () => void, ms: number): void {
@@ -454,10 +459,11 @@ export class SdkCoreShell {
     return {
       type: "start",
       protocol: PROTOCOL,
-      features: [],
+      features: ["memory"],
       platform: "react-native",
       sdkVersion: this.options.sdkVersion,
       saved,
+      ...(this.memory !== null && { memory: this.memory }),
       logLevel: this.logger.getLogLevel() === "debug" ? "debug" : "error",
       debug: false,
     };
@@ -475,7 +481,7 @@ export class SdkCoreShell {
     this.mayRestart = false;
     this.logger.error(`${failure}. SDK Core starts again.`);
     this.setUpAgain = true;
-    if (hasLogout(this.inFlight.values())) this.resendLogout = true;
+    this.keepUnanswered();
     this.failInFlight(failure);
     this.run(source);
   }
@@ -483,7 +489,7 @@ export class SdkCoreShell {
   private breakDown(reason: string): void {
     this.logger.error(`${reason}. Surveys stay off until the next setup.`);
     const logoutLost =
-      this.resendLogout ||
+      hasLogout(this.resend) ||
       hasLogout(this.waiting) ||
       hasLogout(this.inFlight.values());
     if (logoutLost) this.forgetSavedState();
@@ -499,12 +505,23 @@ export class SdkCoreShell {
 
   /**
    * A `logout` with no SDK Core to run it. 2.3 cleared the user at once; the saved string is
-   * SDK Core's and the shell can't take the user out of it alone, so all of it goes, and the next
-   * setup fetches the workspace again.
+   * SDK Core's and the shell can't take the user out of it alone, so all of it goes, with the held
+   * memory, and the next setup fetches the workspace again.
    */
   private forgetSavedState(): void {
-    this.resendLogout = false;
+    // What a lost logout would have cleared; writes made after it stay.
+    const lastLogout = this.resend
+      .map((call) => call.name)
+      .lastIndexOf("logout");
+    this.resend = this.resend.slice(lastLogout + 1);
+    this.memory = null;
     this.options.storage.remove();
+  }
+
+  private keepUnanswered(): void {
+    for (const { name, args } of this.inFlight.values()) {
+      if (RESENT_AFTER_RESTART.has(name)) this.resend.push({ name, args });
+    }
   }
 
   private failInFlight(message: string): void {
@@ -576,6 +593,9 @@ export class SdkCoreShell {
       case "storage.remove":
         this.options.storage.remove();
         return;
+      case "memory.save":
+        if (typeof record.value === "string") this.memory = record.value;
+        return;
       case "http.request":
         this.answerHttp(record);
         return;
@@ -622,9 +642,8 @@ export class SdkCoreShell {
       replay.push(["setup", this.acceptedSetup]);
     }
     this.setUpAgain = false;
-    if (this.resendLogout) replay.push(["logout", {}]);
-    this.resendLogout = false;
-    replay.push(...(this.options.replay?.() ?? []));
+    for (const { name, args } of this.resend) replay.push([name, args]);
+    this.resend = [];
     for (const [name, args] of replay) {
       this.nextId += 1;
       this.send({
@@ -634,7 +653,11 @@ export class SdkCoreShell {
         finish: () => undefined,
       });
     }
-    for (const call of this.waiting.splice(0)) this.send(call);
+    // SDK Core answers `not_setup` to anything sent before its setup, and calls made while no
+    // `<Formbricks />` was mounted wait ahead of the next mount's setup.
+    const waiting = this.waiting.splice(0);
+    for (const call of waiting) if (call.name === "setup") this.send(call);
+    for (const call of waiting) if (call.name !== "setup") this.send(call);
   }
 
   private answerHttp(request: Record<string, unknown>): void {

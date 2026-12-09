@@ -12,11 +12,7 @@ const APP_URL = "https://app.formbricks.com";
 const host = {};
 
 const setUp = (
-  options: {
-    saved?: string | null;
-    replay?: () => [string, unknown][];
-    kind?: "bundled" | "downloaded";
-  } = {},
+  options: { saved?: string | null; kind?: "bundled" | "downloaded" } = {},
 ) => {
   const engines: FakeEngine[] = [];
   const storage = fakeStorage(options.saved ?? null);
@@ -32,7 +28,6 @@ const setUp = (
     fetch,
     storage,
     sdkVersion: "3.4.0",
-    replay: options.replay,
   });
   shell.appUrl = APP_URL;
   const engine = (): FakeEngine => {
@@ -128,7 +123,7 @@ describe("SdkCoreShell", () => {
         {
           type: "start",
           protocol: 1,
-          features: [],
+          features: ["memory"],
           platform: "react-native",
           sdkVersion: "3.4.0",
           saved: '{"saved":true}',
@@ -166,10 +161,10 @@ describe("SdkCoreShell", () => {
   describe("commands", () => {
     test("wait for ready, then go out in order and end with SDK Core's answer", async () => {
       const { shell, mount, engine } = setUp();
+      await mount();
       const setup = answerOf(shell.call("setup", { appUrl: APP_URL }));
       const track = answerOf(shell.call("track", { code: "a" }));
 
-      await mount();
       engine().listener?.onStarted();
       await vi.advanceTimersByTimeAsync(0);
       expect(engine().ofType("command")).toEqual([]);
@@ -197,7 +192,8 @@ describe("SdkCoreShell", () => {
     });
 
     test("keep the newest 100 calls before ready and drop the oldest with a warning", async () => {
-      const { shell, startReady } = setUp();
+      const { shell, mount, engine } = setUp();
+      await mount();
       const first = answerOf(shell.call("track", { code: "1" }));
       for (let n = 2; n <= 101; n += 1)
         void shell.call("track", { code: `${n}` });
@@ -208,8 +204,8 @@ describe("SdkCoreShell", () => {
         'Dropped "track": 100 calls already wait for SDK Core',
       );
 
-      const engine = await startReady();
-      const codes = engine
+      await readyUp(engine());
+      const codes = engine()
         .ofType("command")
         .map((c) => (c.args as { code: string }).code);
       expect(codes).toHaveLength(100);
@@ -217,42 +213,52 @@ describe("SdkCoreShell", () => {
       expect(codes[99]).toBe("101");
     });
 
-    test("replay what SDK Core keeps only in memory before the waiting calls", async () => {
-      const { shell, startReady } = setUp({
-        replay: () => [["setEmbeddedData", { data: { plan: "pro" } }]],
-      });
-      void shell.call("track", { code: "a" });
-
-      const engine = await startReady();
-
-      expect(engine.ofType("command").map((c) => c.name)).toEqual([
-        "setEmbeddedData",
-        "track",
-      ]);
-    });
-
-    test("end as not_setup when no component mounts within 10 s", async () => {
-      const { shell } = setUp();
-      const early = answerOf(shell.call("track", { code: "a" }));
-
-      await vi.advanceTimersByTimeAsync(9_999);
-      expect(early.answer).toBeNull();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(early.answer?.code).toBe("not_setup");
-    });
-
-    test("made before mount still go out when the component mounts in time", async () => {
+    // The old SDK ran calls with no component mounted, so an app may await them on such a screen.
+    test("resolve at once while no component is mounted, and go out at the next mount", async () => {
       const { shell, startReady } = setUp();
       const early = answerOf(shell.call("track", { code: "a" }));
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(early.answer).toEqual({ code: null, message: "" });
 
+      await vi.advanceTimersByTimeAsync(60_000);
       const engine = await startReady();
-      await vi.advanceTimersByTimeAsync(10_000);
-
-      expect(early.answer).toBeNull();
       expect(engine.ofType("command").map((c) => c.args)).toEqual([
         { code: "a" },
       ]);
+    });
+
+    test("only log SDK Core's later answer to a call made with no component mounted", async () => {
+      const { shell, startReady } = setUp();
+      void shell.call("track", { code: "a" });
+      const engine = await startReady();
+
+      engine.reply({
+        type: "command.result",
+        id: engine.ofType("command")[0]?.id,
+        error: { code: "invalid_input", message: "unknown code" },
+      });
+
+      expect(logger.debug).toHaveBeenCalledWith(
+        "track failed: invalid_input: unknown code",
+      );
+    });
+
+    test("a logout with no component mounted clears the saved data at once", async () => {
+      const { shell, storage, startReady } = setUp({ saved: "user-1" });
+      const logout = answerOf(shell.call("logout"));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(logout.answer).toEqual({ code: null, message: "" });
+      expect(storage.value).toBeNull();
+      expect(commandNames(await startReady())).toEqual(["logout"]);
+    });
+
+    test("a waiting setup goes out first, since SDK Core refuses anything sent before it", async () => {
+      const { shell, startReady } = setUp();
+      void shell.call("track", { code: "a" });
+      void shell.call("setup", { appUrl: APP_URL });
+
+      expect(commandNames(await startReady())).toEqual(["setup", "track"]);
     });
 
     test("end as invalid_input when their arguments can't be sent as JSON", async () => {
@@ -285,8 +291,8 @@ describe("SdkCoreShell", () => {
   describe("when SDK Core fails", () => {
     test("no ready within 10 s: one error, every call ends as not_setup", async () => {
       const { shell, mount, engine } = setUp();
-      const waiting = answerOf(shell.call("track", { code: "a" }));
       await mount();
+      const waiting = answerOf(shell.call("track", { code: "a" }));
       engine().listener?.onCodeWillRun();
       engine().listener?.onStarted();
 
@@ -316,8 +322,8 @@ describe("SdkCoreShell", () => {
 
     test("refuses a copy that speaks another protocol", async () => {
       const { shell, mount, engine } = setUp();
-      const waiting = answerOf(shell.call("track", { code: "a" }));
       await mount();
+      const waiting = answerOf(shell.call("track", { code: "a" }));
       engine().listener?.onStarted();
       await vi.advanceTimersByTimeAsync(0);
 
@@ -382,8 +388,8 @@ describe("SdkCoreShell", () => {
 
     test("an engine that fails ends the waiting calls", async () => {
       const { shell, mount, engine } = setUp();
-      const waiting = answerOf(shell.call("track", { code: "a" }));
       await mount();
+      const waiting = answerOf(shell.call("track", { code: "a" }));
 
       engine().listener?.onFailure("the WebView went away");
       await vi.advanceTimersByTimeAsync(0);
@@ -471,6 +477,22 @@ describe("SdkCoreShell", () => {
   });
 
   describe("unmounting", () => {
+    test("Embedded Data writes the stopped copy never answered go to the next one, in order", async () => {
+      const { shell, startReady } = setUp();
+      await startReady();
+      void shell.call("setEmbeddedData", { data: { plan: "pro" } });
+      void shell.call("clearEmbeddedData", { key: "seats" });
+
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      const next = await startReady();
+
+      expect(next.ofType("command").map((c) => [c.name, c.args])).toEqual([
+        ["setEmbeddedData", { data: { plan: "pro" } }],
+        ["clearEmbeddedData", { key: "seats" }],
+      ]);
+    });
+
     test("stops SDK Core; calls it took end as not_setup, waiting ones wait for the next mount", async () => {
       const { shell, engines, startReady } = setUp();
       const engine = await startReady();
@@ -492,15 +514,22 @@ describe("SdkCoreShell", () => {
       ]);
     });
 
-    test("the last component unmounting ends the waiting calls as not_setup", async () => {
-      const { shell, mount } = setUp();
+    test("the last component unmounting resolves the waiting calls and keeps them for the next mount", async () => {
+      const { shell, mount, engine } = setUp();
       await mount();
       const waiting = answerOf(shell.call("track", { code: "a" }));
 
       shell.unmount(host);
       await vi.advanceTimersByTimeAsync(0);
+      expect(waiting.answer).toEqual({ code: null, message: "" });
 
-      expect(waiting.answer?.code).toBe("not_setup");
+      await mount();
+      await readyUp(engine());
+      expect(
+        engine()
+          .ofType("command")
+          .map((c) => c.args),
+      ).toEqual([{ code: "a" }]);
     });
 
     test("an unmount and mount in one go (a prop change, StrictMode) keeps the waiting calls", async () => {
@@ -589,6 +618,40 @@ describe("SdkCoreShell", () => {
       expect(storage.save).toHaveBeenNthCalledWith(1, "1");
       expect(storage.remove).toHaveBeenCalledTimes(1);
       expect(storage.value).toBe("2");
+    });
+
+    test("a copy started after a remount gets the last memory SDK Core handed over", async () => {
+      const { shell, storage, startReady } = setUp();
+      const first = await startReady();
+      expect(first.ofType("start")[0]).not.toHaveProperty("memory");
+
+      first.reply({ type: "memory.save", value: "1" });
+      first.reply({ type: "memory.save", value: "2" });
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      const next = await startReady();
+
+      expect(next.ofType("start")[0]).toMatchObject({ memory: "2" });
+      expect(storage.save).not.toHaveBeenCalled();
+    });
+
+    test("a logout with no component mounted drops the held memory", async () => {
+      const { shell, startReady } = setUp();
+      const first = await startReady();
+      first.reply({ type: "memory.save", value: "bag" });
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      const second = await startReady();
+      expect(second.ofType("start")[0]).toMatchObject({ memory: "bag" });
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+
+      void shell.call("logout");
+      await vi.advanceTimersByTimeAsync(0);
+      const third = await startReady();
+
+      expect(third.ofType("start")[0]).not.toHaveProperty("memory");
+      expect(commandNames(third)).toEqual(["logout"]);
     });
 
     test("an HTTP call to the app URL's origin is made and answered", async () => {

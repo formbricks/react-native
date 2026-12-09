@@ -12,12 +12,7 @@ import {
 } from "@/index";
 import { getAppearance, resetAppearance } from "@/lib/common/appearance";
 import { Logger } from "@/lib/common/logger";
-import { EmbeddedDataStore } from "@/lib/survey/embedded-data";
-import {
-  replayEmbeddedData,
-  sdkCore,
-  sdkCoreStorage,
-} from "@/sdk-core/sdk-core";
+import { sdkCore } from "@/sdk-core/sdk-core";
 import type { TAnswer } from "@/sdk-core/shell";
 
 // The component pulls in React Native views; these tests only need the methods.
@@ -36,7 +31,6 @@ describe("the public API", () => {
       .mockImplementation(() => undefined);
     vi.spyOn(Logger.getInstance(), "debug").mockImplementation(() => undefined);
     vi.spyOn(Logger.getInstance(), "error").mockImplementation(() => undefined);
-    EmbeddedDataStore.getInstance().clearEmbeddedData();
   });
 
   afterEach(() => {
@@ -160,153 +154,52 @@ describe("the public API", () => {
     resetAppearance();
   });
 
+  // SDK Core keeps the bag and its rules (merge, clears on logout and on a user switch); the shell
+  // only checks the input and sends it on, whether SDK Core runs yet or not.
   describe("Embedded Data", () => {
-    test("is kept before SDK Core runs and replayed to each new copy", () => {
-      vi.spyOn(sdkCore, "isReady").mockReturnValue(false);
-
+    test("goes to SDK Core as given, a Date as an ISO string, undefined values skipped", () => {
       setEmbeddedData({
         plan: "pro",
         at: new Date("2026-01-01T00:00:00.000Z"),
+        gone: null,
+        skipped: undefined,
       });
-
-      expect(call).not.toHaveBeenCalled();
-      expect(replayEmbeddedData()).toEqual([
-        [
-          "setEmbeddedData",
-          { data: { plan: "pro", at: "2026-01-01T00:00:00.000Z" } },
-        ],
-      ]);
-    });
-
-    test("an empty bag replays nothing", () => {
-      expect(replayEmbeddedData()).toEqual([]);
-    });
-
-    test("goes to a running SDK Core at once, changes only", () => {
-      vi.spyOn(sdkCore, "isReady").mockReturnValue(true);
-
-      setEmbeddedData({ plan: "pro", gone: null, skipped: undefined });
+      setEmbeddedData({ skipped: undefined });
       clearEmbeddedData("plan");
       clearEmbeddedData();
-      clearEmbeddedData(undefined as unknown as string);
 
       expect(call.mock.calls).toEqual([
-        ["setEmbeddedData", { data: { plan: "pro", gone: null } }],
+        [
+          "setEmbeddedData",
+          { data: { plan: "pro", at: "2026-01-01T00:00:00.000Z", gone: null } },
+        ],
         ["clearEmbeddedData", { key: "plan" }],
         ["clearEmbeddedData", {}],
       ]);
     });
 
-    test("set right after a user change, it survives and reaches SDK Core after the switch", async () => {
-      vi.spyOn(sdkCore, "isReady").mockReturnValue(true);
-      vi.spyOn(sdkCoreStorage, "isLoaded").mockReturnValue(true);
-      vi.spyOn(sdkCoreStorage, "latest").mockReturnValue(
-        JSON.stringify({ user: { data: { userId: "u1" } } }),
-      );
+    test("a key that evaluated to undefined clears nothing, unlike a call with no argument", () => {
+      clearEmbeddedData(undefined as unknown as string);
 
+      expect(call).not.toHaveBeenCalled();
+      expect(Logger.getInstance().error).toHaveBeenCalledWith(
+        "clearEmbeddedData: expected a field name — nothing was cleared (call with no argument to clear everything)",
+      );
+    });
+
+    test("keeps its place behind a user change and a logout", async () => {
       setEmbeddedData({ plan: "pro" });
       const switched = setUserId("u2");
       setEmbeddedData({ plan: "team" });
       await switched;
+      await logout();
 
       expect(call.mock.calls).toEqual([
         ["setEmbeddedData", { data: { plan: "pro" } }],
         ["setUserId", { userId: "u2" }],
         ["setEmbeddedData", { data: { plan: "team" } }],
+        ["logout", {}],
       ]);
-      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({
-        plan: "team",
-      });
-    });
-
-    test("is cleared on logout and when another user signs in, as SDK Core clears its own", async () => {
-      vi.spyOn(sdkCore, "isReady").mockReturnValue(false);
-      vi.spyOn(sdkCoreStorage, "isLoaded").mockReturnValue(true);
-      const saved = (userId: string | null) =>
-        vi
-          .spyOn(sdkCoreStorage, "latest")
-          .mockReturnValue(JSON.stringify({ user: { data: { userId } } }));
-
-      setEmbeddedData({ plan: "pro" });
-      saved("u1");
-      await setUserId("u1");
-      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({
-        plan: "pro",
-      });
-
-      saved(null);
-      await setUserId("u2");
-      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({
-        plan: "pro",
-      });
-
-      saved("u2");
-      await setUserId("u3");
-      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({});
-
-      // SDK Core ignores a user ID over 255 characters and keeps its data, so this copy does too.
-      setEmbeddedData({ plan: "pro" });
-      await setUserId("x".repeat(256));
-      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({
-        plan: "pro",
-      });
-
-      vi.spyOn(sdkCoreStorage, "latest").mockReturnValue("not json");
-      await setUserId("u4");
-      await logout();
-      expect(EmbeddedDataStore.getInstance().getSnapshot()).toEqual({});
-    });
-
-    test("set while a user change waits for SDK Core, it survives and goes after the switch", async () => {
-      vi.resetModules();
-      const storage = (
-        await import("@react-native-async-storage/async-storage")
-      ).default;
-      const api = await import("@/index");
-      const { sdkCore: freshSdkCore } = await import("@/sdk-core/sdk-core");
-      const { EmbeddedDataStore: FreshStore } = await import(
-        "@/lib/survey/embedded-data"
-      );
-      const freshCall = vi.spyOn(freshSdkCore, "call").mockResolvedValue(OK);
-      vi.spyOn(freshSdkCore, "isReady").mockReturnValue(false);
-      vi.spyOn(freshSdkCore, "hasWaitingCalls").mockReturnValue(true);
-      vi.mocked(storage.getItem).mockResolvedValue(
-        JSON.stringify({ user: { data: { userId: "u1" } } }),
-      );
-
-      api.setEmbeddedData({ plan: "pro" });
-      const switched = api.setUserId("u2");
-      api.setEmbeddedData({ plan: "team" });
-      await switched;
-
-      expect(freshCall.mock.calls).toEqual([
-        ["setEmbeddedData", { data: { plan: "pro" } }],
-        ["setUserId", { userId: "u2" }],
-        ["setEmbeddedData", { data: { plan: "team" } }],
-      ]);
-      expect(FreshStore.getInstance().getSnapshot()).toEqual({ plan: "team" });
-    });
-
-    test("on a cold start, a user change still clears it: the saved user is read first", async () => {
-      // Fresh modules, so nothing has been read from storage yet.
-      const storage = (
-        await import("@react-native-async-storage/async-storage")
-      ).default;
-      const api = await import("@/index");
-      const { sdkCore: freshSdkCore } = await import("@/sdk-core/sdk-core");
-      const { EmbeddedDataStore: FreshStore } = await import(
-        "@/lib/survey/embedded-data"
-      );
-      vi.spyOn(freshSdkCore, "call").mockResolvedValue(OK);
-      vi.spyOn(freshSdkCore, "isReady").mockReturnValue(false);
-      vi.mocked(storage.getItem).mockResolvedValue(
-        JSON.stringify({ user: { data: { userId: "u1" } } }),
-      );
-
-      api.setEmbeddedData({ plan: "pro" });
-      await api.setUserId("u2");
-
-      expect(FreshStore.getInstance().getSnapshot()).toEqual({});
     });
   });
 });

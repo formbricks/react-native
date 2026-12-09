@@ -11,48 +11,24 @@ export const STORAGE_KEY = "formbricks-react-native";
  */
 export class SdkCoreStorage {
   private writes: Promise<void> = Promise.resolve();
-  private known: string | null = null;
-  private loaded = false;
 
   async read(): Promise<string | null> {
     await this.writes;
     try {
-      this.known = await AsyncStorage.getItem(STORAGE_KEY);
+      return await AsyncStorage.getItem(STORAGE_KEY);
     } catch (error: unknown) {
       Logger.getInstance().error(
         `Could not read the SDK state from storage: ${String(error)}`,
       );
-      this.known = null;
+      return null;
     }
-    this.loaded = true;
-    return this.known;
-  }
-
-  /** Whether storage was read or written yet in this run. */
-  isLoaded(): boolean {
-    return this.loaded;
-  }
-
-  /** The last value read or written, without touching storage. */
-  latest(): string | null {
-    return this.known;
-  }
-
-  /** `latest()`, after reading storage first if nothing was read or written yet (a cold start). */
-  async load(): Promise<string | null> {
-    if (!this.loaded) await this.read();
-    return this.latest();
   }
 
   save(value: string): void {
-    this.known = value;
-    this.loaded = true;
     this.write(() => AsyncStorage.setItem(STORAGE_KEY, value));
   }
 
   remove(): void {
-    this.known = null;
-    this.loaded = true;
     this.write(() => AsyncStorage.removeItem(STORAGE_KEY));
   }
 
