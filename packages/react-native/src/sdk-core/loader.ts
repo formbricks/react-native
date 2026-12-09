@@ -392,7 +392,9 @@ export const resolveUrl = (reference: string, base: string): string => {
   if (reference.startsWith("//")) return `${scheme}${reference}`;
   const origin = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i.exec(base)?.[0] ?? "";
   if (reference.startsWith("/")) return `${origin}${reference}`;
-  const path = base.slice(origin.length).replace(/[?#].*$/, "");
+  const rest = base.slice(origin.length);
+  const queryOrFragment = rest.search(/[?#]/);
+  const path = queryOrFragment === -1 ? rest : rest.slice(0, queryOrFragment);
   if (reference.startsWith("?")) return `${origin}${path}${reference}`;
   return `${origin}${path.slice(0, path.lastIndexOf("/") + 1)}${reference}`;
 };

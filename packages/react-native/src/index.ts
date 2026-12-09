@@ -10,9 +10,11 @@ import {
 } from "@/lib/survey/embedded-data";
 import { runCommand } from "@/sdk-core/commands";
 
+type TAttributeValue = string | number | Date;
+
 // An invalid Date is skipped, as `setEmbeddedData` does: `toISOString()` would throw.
 const toJsonAttributes = (
-  attributes: Record<string, string | number | Date>,
+  attributes: Record<string, TAttributeValue>,
 ): Record<string, string | number> => {
   const json: Record<string, string | number> = {};
   for (const [key, value] of Object.entries(attributes)) {

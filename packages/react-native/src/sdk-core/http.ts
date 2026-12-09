@@ -22,6 +22,16 @@ interface THttpOptions {
   warn: (message: string) => void;
 }
 
+const stringHeaders = (raw: unknown): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  if (typeof raw === "object" && raw !== null) {
+    for (const [key, value] of Object.entries(raw)) {
+      if (typeof value === "string") headers[key] = value;
+    }
+  }
+  return headers;
+};
+
 /**
  * Answers SDK Core's `http.request` with the `http.response` to send back. Only `appUrl`'s origin
  * is answered; anything else gets `error: "network"` and a warning. React Native's `fetch` follows
@@ -46,12 +56,7 @@ export const answerHttpRequest = async (
   }
 
   const method = request.method === "POST" ? "POST" : "GET";
-  const headers: Record<string, string> = {};
-  if (typeof request.headers === "object" && request.headers !== null) {
-    for (const [key, value] of Object.entries(request.headers)) {
-      if (typeof value === "string") headers[key] = value;
-    }
-  }
+  const headers = stringHeaders(request.headers);
   const controller = new AbortController();
   const init: RequestInit = { method, headers, signal: controller.signal };
   if (method === "POST" && typeof request.body === "string") {

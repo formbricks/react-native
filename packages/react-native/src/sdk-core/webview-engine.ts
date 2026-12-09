@@ -117,8 +117,8 @@ export class WebViewSdkCoreEngine implements TSdkCoreEngine {
     if (!this.started || !this.listener) return;
     // JSON leaves U+2028 and U+2029 as they are; escaped, they can't end a line in the script.
     const frame = JSON.stringify(json)
-      .replaceAll("\u2028", "\\u2028")
-      .replaceAll("\u2029", "\\u2029");
+      .replaceAll("\u2028", String.raw`\u2028`)
+      .replaceAll("\u2029", String.raw`\u2029`);
     this.webView?.injectJavaScript(`window.${DELIVER}(${frame}); true;`);
   }
 

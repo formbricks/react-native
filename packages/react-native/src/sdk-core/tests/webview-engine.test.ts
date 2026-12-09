@@ -103,6 +103,21 @@ describe("WebViewSdkCoreEngine", () => {
     expect(events.onMessage).toHaveBeenCalledWith(json);
   });
 
+  test("escapes U+2028 and U+2029 in the injected script", () => {
+    const page = fakePage();
+    const engine = new WebViewSdkCoreEngine();
+    engine.start(ECHO_CORE, listener());
+    engine.attach(page.webView);
+    engine.onPageLoaded();
+    for (const frame of page.frames.splice(0)) engine.handleFrame(frame);
+
+    engine.send('"a\u2028b\u2029c"');
+
+    const script = page.webView.injectJavaScript.mock.lastCall?.[0];
+    expect(script).toContain(String.raw`a\u2028b\u2029c`);
+    expect(script).not.toMatch(/[\u2028\u2029]/);
+  });
+
   test("reports a throw in receive and keeps going", () => {
     const page = fakePage();
     const engine = new WebViewSdkCoreEngine();

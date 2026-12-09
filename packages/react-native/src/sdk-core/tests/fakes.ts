@@ -58,15 +58,18 @@ export const fakeStorage = (
 /** A Loader that always picks `source`, and records what the shell tells it. */
 export const fakeLoader = (
   source: TSdkCoreSource,
-  bundled: TSdkCoreSource = { ...source, kind: "bundled" },
-): TSdkCoreLoading & Record<string, ReturnType<typeof vi.fn>> => ({
-  pickCopy: vi.fn(() => Promise.resolve(source)),
-  bundledCopy: vi.fn(() => bundled),
-  willStart: vi.fn(() => Promise.resolve()),
-  didStart: vi.fn(),
-  didFail: vi.fn(),
-  didStop: vi.fn(),
-});
+  bundled?: TSdkCoreSource,
+): TSdkCoreLoading & Record<string, ReturnType<typeof vi.fn>> => {
+  const bundledSource = bundled ?? { ...source, kind: "bundled" };
+  return {
+    pickCopy: vi.fn(() => Promise.resolve(source)),
+    bundledCopy: vi.fn(() => bundledSource),
+    willStart: vi.fn(() => Promise.resolve()),
+    didStart: vi.fn(),
+    didFail: vi.fn(),
+    didStop: vi.fn(),
+  };
+};
 
 /** A copy of SDK Core with this code. */
 export const copyOf = (
