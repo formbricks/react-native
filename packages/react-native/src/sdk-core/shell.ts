@@ -124,7 +124,7 @@ type TState = "idle" | "loading" | "ready" | "broken";
  *
  * - Each mount starts SDK Core afresh from the saved string, in the copy the Loader picks;
  *   unmounting sends `stop`. Calls wait for `ready`, up to 100 (the oldest is dropped with a
- *   warning). With no `<Formbricks />` mounted they resolve at once and wait for the next mount; a waiting
+ *   warning, never a `setup`). With no `<Formbricks />` mounted they resolve at once and wait for the next mount; a waiting
  *   `setup` goes out first on `ready`.
  * - The engine gets 30 s to load its page, and the copy then 10 s to send `ready`.
  * - A shown survey that doesn't render within 15 s ends as `survey.failed`.
@@ -282,7 +282,9 @@ export class SdkCoreShell {
         this.waiting.push(call);
         if (this.hosts.length === 0) this.answerWithoutHost(call);
         if (this.waiting.length > QUEUE_LIMIT) {
-          const dropped = this.waiting.shift();
+          // Never a `setup`: SDK Core refuses every other call until one has run.
+          const oldest = this.waiting.findIndex((c) => c.name !== "setup");
+          const [dropped] = this.waiting.splice(Math.max(oldest, 0), 1);
           this.logger.warn(
             `Dropped "${dropped?.name ?? ""}": ${QUEUE_LIMIT.toString()} calls already wait for SDK Core`,
           );

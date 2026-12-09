@@ -213,6 +213,27 @@ describe("SdkCoreShell", () => {
       expect(codes[99]).toBe("101");
     });
 
+    // SDK Core refuses every other call until a setup has run.
+    test("never drop a waiting setup: the oldest call after it goes instead", async () => {
+      const { shell, mount, engine } = setUp();
+      await mount();
+      const setup = answerOf(shell.call("setup", { appUrl: APP_URL }));
+      const first = answerOf(shell.call("track", { code: "1" }));
+      for (let n = 2; n <= 100; n += 1)
+        void shell.call("track", { code: `${n}` });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(first.answer?.code).toBe("dropped");
+      expect(setup.answer).toBeNull();
+
+      await readyUp(engine());
+      const names = engine()
+        .ofType("command")
+        .map((c) => c.name);
+      expect(names).toHaveLength(100);
+      expect(names[0]).toBe("setup");
+    });
+
     // The old SDK ran calls with no component mounted, so an app may await them on such a screen.
     test("resolve at once while no component is mounted, and go out at the next mount", async () => {
       const { shell, startReady } = setUp();
