@@ -3,7 +3,7 @@
 ## Project Structure & Module Organization
 This repository is a `pnpm` workspace with two main packages:
 
-- `packages/react-native`: the published SDK (`@formbricks/react-native`). Source lives in `src/`, grouped by domain under `src/lib/`, with React components in `src/components/` and shared types in `src/types/`.
+- `packages/react-native`: the published SDK (`@formbricks/react-native`). It is a shell around SDK Core (see `GLOSSARY.md`): the shell is `src/sdk-core/`, React components are in `src/components/`, the rest of `src/lib/` is local state (appearance, Embedded Data, logging), and the bundled SDK Core is `assets/sdk-core/`. Targeting rules belong in SDK Core, in the formbricks monorepo, not here.
 - `apps/playground`: an Expo app for manual testing and integration checks. App code is in `src/`, with static assets in `assets/`.
 
 GitHub Actions run every check from `.github/workflows/ci.yml`; its `PR Check Summary` job is the only required check. `release.yml` publishes.
@@ -24,6 +24,8 @@ Run commands from the repository root unless package-scoped work is needed.
 - `pnpm api:update`: regenerate `packages/react-native/etc/react-native.api.md`. Commit it whenever the public API changes.
 - `pnpm package-check`: after a build, run publint, attw, and install the `npm pack` tarball into a scratch consumer.
 - `pnpm --filter playground ios` / `pnpm --filter playground android`: launch the Expo playground on a device target.
+- `e2e/react-native/run-sdk-core.sh android|ios`: run SDK Core's conformance script in the SDK's real hidden WebView, on the playground `e2e/react-native/run-journey.sh <platform> build` built.
+- `scripts/sdk-core/update-bundled-sdk-core.sh --commit <sha> [manifest-url]` / `--check`: update the bundled SDK Core from a server's manifest, checked against the formbricks/formbricks commit that records it; or check it against its recorded sha256 and commit.
 
 ## Coding Style & Naming Conventions
 Use TypeScript with strict compiler settings. Biome is the formatter and linter; run `pnpm format` before large refactors. The repo uses spaces for indentation, double quotes, and semicolons.

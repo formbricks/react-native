@@ -21,6 +21,8 @@ import {
   View,
 } from "react-native";
 
+import { SdkCoreConformance } from "./sdk-core-conformance";
+
 LogBox.ignoreAllLogs();
 
 type SdkConfig = { appUrl: string; workspaceId: string };
@@ -45,6 +47,7 @@ export default function App(): JSX.Element {
   const [attributeValue, setAttributeValue] = useState("pro");
   const [action, setAction] = useState("qa-action");
   const [status, setStatus] = useState("Not set up");
+  const [conformance, setConformance] = useState(false);
 
   // The status line tells a person (and the E2E journey) that a call has returned.
   const run = (label: string, call: () => Promise<void>): void => {
@@ -58,6 +61,8 @@ export default function App(): JSX.Element {
   };
 
   const inputStyle = [styles.input, { color: textColor }];
+
+  if (conformance) return <SdkCoreConformance />;
 
   return (
     <View
@@ -231,6 +236,13 @@ export default function App(): JSX.Element {
         <Button
           title="Set Language (de)"
           onPress={() => run("setLanguage(de)", () => setLanguage("de"))}
+        />
+
+        {/* e2e/sdk-core-conformance.e2e.js; it clears the SDK's saved data. */}
+        <Button
+          title="Run the SDK Core conformance script"
+          testID="sdk-core-conformance-button"
+          onPress={() => setConformance(true)}
         />
       </ScrollView>
 

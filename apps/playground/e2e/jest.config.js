@@ -1,4 +1,4 @@
-// Jest runs only the Detox journey; plain CommonJS, so no transform.
+// Jest runs the Detox specs (the golden journey, SDK Core conformance); plain CommonJS, no transform.
 /** @type {import('jest').Config} */
 module.exports = {
   rootDir: "..",

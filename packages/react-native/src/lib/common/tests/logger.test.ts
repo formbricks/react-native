@@ -84,3 +84,34 @@ describe("Logger", () => {
     );
   });
 });
+
+describe("Logger levels", () => {
+  beforeEach(() => {
+    Logger.getInstance().resetInstance();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("debug shows warn and info lines; error hides them", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const logger = Logger.getInstance();
+
+    logger.warn("hidden warning");
+    logger.info("hidden info");
+    expect(warn).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+
+    logger.configure({ logLevel: "debug" });
+    logger.warn("a warning");
+    logger.info("an info line");
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("[WARN] - a warning"),
+    );
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("[INFO] - an info line"),
+    );
+  });
+});
