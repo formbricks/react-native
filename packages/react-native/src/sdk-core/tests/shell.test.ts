@@ -932,6 +932,36 @@ describe("SdkCoreShell", () => {
       expect(second.ofType("survey.finished")).toEqual([]);
     });
 
+    test("display, response and finish events that come after the close still reach SDK Core; not after a restart", async () => {
+      const { shell, startReady } = setUp();
+      const first = await startReady();
+      first.reply({ type: "survey.show", id: "show-1", props });
+      const show = shell.getView().show;
+      if (!show) throw new Error("no show");
+
+      shell.reportSurvey(show, "survey.closed");
+      shell.reportSurvey(show, "survey.displayCreated");
+      shell.reportSurvey(show, "survey.responseCreated", { responseId: "r1" });
+      shell.reportSurvey(show, "survey.finished", { responseId: "r1" });
+
+      expect(first.sent.filter((m) => m.type !== "start")).toEqual([
+        { type: "survey.closed", id: "show-1" },
+        { type: "survey.displayCreated", id: "show-1" },
+        { type: "survey.responseCreated", id: "show-1", responseId: "r1" },
+        { type: "survey.finished", id: "show-1", responseId: "r1" },
+      ]);
+
+      shell.unmount(host);
+      await vi.advanceTimersByTimeAsync(0);
+      const second = await startReady();
+      shell.reportSurvey(show, "survey.displayCreated");
+      shell.reportSurvey(show, "survey.responseCreated", { responseId: "r1" });
+
+      expect(
+        second.sent.filter((m) => String(m.type).startsWith("survey.")),
+      ).toEqual([]);
+    });
+
     test("a show that doesn't render within 15 s fails once; a late close is dropped", async () => {
       const { shell, startReady } = setUp();
       const engine = await startReady();
