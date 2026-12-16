@@ -312,8 +312,9 @@ export class SdkCoreShell {
       if (isOpen) clearTimeout(this.surveyTimer);
     } else if (type === "survey.closed" || type === "survey.failed") {
       if (isOpen) this.endShow(type, extra.reason);
-    } else if (isOpen || type === "survey.finished") {
-      // `finished` may come just after the close; SDK Core still counts it.
+    } else {
+      // `displayCreated`, `responseCreated` and `finished` may come just after the close, once
+      // the save returns; SDK Core still counts them.
       this.post({ type, id: show.id, responseId: extra.responseId });
     }
   }
