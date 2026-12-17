@@ -17,7 +17,8 @@ VALUES ('clsdkqaws00000000000000001', now(), now(), 'SDK E2E', 'clsdkqaorg000000
         '{"channel":"app","industry":null}', 0)
 ON CONFLICT DO NOTHING;
 
--- The app's createWorkspace adds a default language and these default attribute keys. userId is
+-- Before 6.3 the app's createWorkspace adds a default language and these default attribute keys; from
+-- 6.3 it adds only the language, and the keys come with the contact directory (below). userId is
 -- required: setUserId connects the new contact to the userId key and fails with a 500 without it.
 INSERT INTO "Language" ("id", "created_at", "updated_at", "code", "alias", "workspaceId")
 VALUES ('clsdkqalng0000000000000001', now(), now(), 'en-US', NULL, 'clsdkqaws00000000000000001')
@@ -30,6 +31,27 @@ INSERT INTO "ContactAttributeKey" ("id", "created_at", "updated_at", "isUnique",
   ('clsdkqacak0000000000000004', now(), now(), false, 'lastName',  'Last Name',  'Your contact''s last name',            'default', 'clsdkqaws00000000000000001'),
   ('clsdkqacak0000000000000005', now(), now(), false, 'language',  'Language',   'The language preference of a contact', 'default', 'clsdkqaws00000000000000001')
 ON CONFLICT DO NOTHING;
+
+-- From 6.3.0 a workspace's contacts, attribute keys and segments live in a contact directory, and a
+-- workspace without one answers 403 to every contacts call (the seed's attribute key included). The
+-- app gives a new workspace none until an owner assigns it, so this gives the workspace what the 6.3
+-- migration gives an existing one: its own directory, with its keys moved in.
+-- Older server tags have no such table, so the block does nothing there.
+DO $$
+BEGIN
+  IF to_regclass('public."ContactDirectory"') IS NOT NULL THEN
+    INSERT INTO "ContactDirectory" ("id", "created_at", "updated_at", "name", "matchingKey", "organizationId")
+    VALUES ('clsdkqadir0000000000000001', now(), now(), 'SDK E2E', 'userId', 'clsdkqaorg0000000000000001')
+    ON CONFLICT DO NOTHING;
+
+    UPDATE "Workspace" SET "contactDirectoryId" = 'clsdkqadir0000000000000001'
+    WHERE "id" = 'clsdkqaws00000000000000001' AND "contactDirectoryId" IS NULL;
+
+    UPDATE "ContactAttributeKey" SET "directoryId" = 'clsdkqadir0000000000000001'
+    WHERE "workspaceId" = 'clsdkqaws00000000000000001' AND "directoryId" IS NULL;
+  END IF;
+END
+$$;
 
 INSERT INTO "ApiKey" ("id", "label", "hashedKey", "lookupHash", "organizationId")
 VALUES ('clsdkqakey0000000000000001', 'sdk-e2e',
