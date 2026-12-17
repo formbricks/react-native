@@ -12,7 +12,11 @@ const APP_URL = "https://app.formbricks.com";
 const host = {};
 
 const setUp = (
-  options: { saved?: string | null; kind?: "bundled" | "downloaded" } = {},
+  options: {
+    saved?: string | null;
+    kind?: "bundled" | "downloaded";
+    preferredLanguages?: () => readonly string[];
+  } = {},
 ) => {
   const engines: FakeEngine[] = [];
   const storage = fakeStorage(options.saved ?? null);
@@ -28,6 +32,7 @@ const setUp = (
     fetch,
     storage,
     sdkVersion: "3.4.0",
+    preferredLanguages: options.preferredLanguages,
   });
   shell.appUrl = APP_URL;
   const engine = (): FakeEngine => {
@@ -131,6 +136,32 @@ describe("SdkCoreShell", () => {
           debug: false,
         },
       ]);
+    });
+
+    test("sends the device's preferred languages, read at each start", async () => {
+      const languages = vi.fn(() => ["fr-CH", "de-CH"]);
+      const { mount, engine } = setUp({ preferredLanguages: languages });
+
+      await mount();
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(engine().ofType("start")[0]).toMatchObject({
+        preferredLanguages: ["fr-CH", "de-CH"],
+      });
+      expect(languages).toHaveBeenCalledTimes(1);
+    });
+
+    test("leaves preferredLanguages out when the device gives none", async () => {
+      const { mount, engine } = setUp({ preferredLanguages: () => [] });
+
+      await mount();
+      engine().listener?.onStarted();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(engine().ofType("start")[0]).not.toHaveProperty(
+        "preferredLanguages",
+      );
     });
 
     test("asks SDK Core for debug lines when the SDK logs at debug", async () => {

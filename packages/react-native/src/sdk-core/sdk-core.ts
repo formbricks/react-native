@@ -1,6 +1,7 @@
 import { Logger } from "@/lib/common/logger";
 import { SdkCoreCopyStore } from "@/sdk-core/copy-store";
 import { SdkCoreLoader } from "@/sdk-core/loader";
+import { readPreferredLanguages } from "@/sdk-core/preferred-languages";
 import { SdkCoreShell } from "@/sdk-core/shell";
 import { SdkCoreStorage } from "@/sdk-core/storage";
 import { WebViewSdkCoreEngine } from "@/sdk-core/webview-engine";
@@ -40,4 +41,5 @@ export const sdkCore = new SdkCoreShell({
   fetch: fetchFromApp,
   storage: sdkCoreStorage,
   sdkVersion: __FORMBRICKS_SDK_VERSION__,
+  preferredLanguages: () => readPreferredLanguages(),
 });

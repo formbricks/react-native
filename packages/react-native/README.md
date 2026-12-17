@@ -59,3 +59,10 @@ setAppearance("dark"); // "light" | "dark" | "system"
 - Needs a Formbricks server that supports dark mode; an older server keeps surveys light.
 
 Custom CSS configured in Formbricks needs no SDK call; it arrives with the workspace state.
+
+## Survey language
+
+When a survey has "Use the respondent's language by default" on, it opens in the first of the device's languages it offers. A language set with `setLanguage()` still wins.
+
+- If your app already has `react-native-localize` or `expo-localization`, the SDK reads the device's full language list from it. You don't need to add either one.
+- Without them, iOS still gets the full list, but Android gets only the device's first language.

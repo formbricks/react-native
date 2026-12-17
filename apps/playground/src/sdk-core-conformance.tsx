@@ -19,6 +19,7 @@ const STORAGE_KEY = "formbricks-react-native";
 const CHECKS = [
   "baseline.timers",
   "baseline.globals",
+  "start.preferredLanguages",
   "http.roundTrip",
   "http.status",
   "http.otherOrigin",

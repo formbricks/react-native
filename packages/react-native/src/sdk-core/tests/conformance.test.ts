@@ -212,6 +212,7 @@ describe("the conformance script", () => {
     expect(Object.fromEntries(checks)).toEqual({
       "baseline.timers": true,
       "baseline.globals": true,
+      "start.preferredLanguages": true,
       "http.roundTrip": true,
       "http.status": true,
       "http.otherOrigin": true,
