@@ -2,7 +2,7 @@
 # Boots the Formbricks server under test and bootstraps the E2E tenant.
 #   1. docker compose up --wait: Postgres, Valkey, SpiceDB, Formbricks (migrates itself on boot)
 #   2. formbricks-authzed upgrade prepare: applies the SpiceDB schema (nothing else does)
-#   3. bootstrap.sql: Organization, Workspace, Language, attribute keys, ApiKey, ApiKeyWorkspace
+#   3. bootstrap.sql: Organization, Workspace, Language, attribute keys, contact directory (6.3+), ApiKey, ApiKeyWorkspace
 #   4. formbricks-authzed outbox drain + status: projects those rows into SpiceDB
 #   5. GET /api/v1/management/me: the API key works
 # Env: FORMBRICKS_VERSION (image tag, default latest), ENTERPRISE_LICENSE_KEY (optional here).

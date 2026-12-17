@@ -31,7 +31,28 @@ INSERT INTO "ContactAttributeKey" ("id", "created_at", "updated_at", "isUnique",
   ('clsdkqacak0000000000000005', now(), now(), false, 'language',  'Language',   'The language preference of a contact', 'default', 'clsdkqaws00000000000000001')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO "ApiKey" ("id", "label", "hashedKey", "lookupHash", "organizationId")
+-- From 6.3.0 a workspace's contacts, attribute keys and segments live in a contact directory, and a
+-- workspace without one answers 403 to every contacts call (the seed's attribute key included). The
+-- app gives a new workspace none until an owner assigns it, so this does what creating a directory with
+-- this workspace in it does: the directory, the workspace's link, and the keys moved into it.
+-- Older server tags have no such table, so the block does nothing there.
+DO $$
+BEGIN
+  IF to_regclass('public."ContactDirectory"') IS NOT NULL THEN
+    INSERT INTO "ContactDirectory" ("id", "created_at", "updated_at", "name", "matchingKey", "organizationId")
+    VALUES ('clsdkqadir0000000000000001', now(), now(), 'SDK E2E', 'userId', 'clsdkqaorg0000000000000001')
+    ON CONFLICT DO NOTHING;
+
+    UPDATE "Workspace" SET "contactDirectoryId" = 'clsdkqadir0000000000000001'
+    WHERE "id" = 'clsdkqaws00000000000000001' AND "contactDirectoryId" IS NULL;
+
+    UPDATE "ContactAttributeKey" SET "directoryId" = 'clsdkqadir0000000000000001'
+    WHERE "workspaceId" = 'clsdkqaws00000000000000001' AND "directoryId" IS NULL;
+  END IF;
+END
+$$;
+
+INSERT INTO "ApiKey"("id", "label", "hashedKey", "lookupHash", "organizationId")
 VALUES ('clsdkqakey0000000000000001', 'sdk-e2e',
         '$2b$12$Zm5iuKbsrD0Ee20.uwUna.Ftm9Hw2BbmpC8Wu.JOXVChAx9E.BYym',
         '495b8708751454b2cec91b0fd372f6cfb85a5ce6c0050827e85ba82c3dbe4227',
