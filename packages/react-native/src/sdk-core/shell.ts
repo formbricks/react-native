@@ -101,6 +101,8 @@ interface TShellOptions {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   storage: SdkCoreStorage;
   sdkVersion: string;
+  /** The device's languages, most preferred first, read at each start. */
+  preferredLanguages?: () => readonly string[];
   /** How long the copy gets to send `ready` once its code runs. */
   timeoutMs?: number;
   /** How long the engine gets to load its page, before the copy's code runs. */
@@ -458,7 +460,8 @@ export class SdkCoreShell {
 
   private startMessage(saved: string | null): Record<string, unknown> {
     // Pinned by SDK Core's fixture `shell-starts/react-native-3.4.0.json`: SDK Core never sends a
-    // message a shell didn't list in `features`.
+    // message a shell didn't list in `features`. `preferredLanguages` goes out only when known.
+    const preferredLanguages = this.options.preferredLanguages?.() ?? [];
     return {
       type: "start",
       protocol: PROTOCOL,
@@ -469,6 +472,9 @@ export class SdkCoreShell {
       ...(this.memory !== null && { memory: this.memory }),
       logLevel: this.logger.getLogLevel() === "debug" ? "debug" : "error",
       debug: false,
+      ...(preferredLanguages.length > 0 && {
+        preferredLanguages: [...preferredLanguages],
+      }),
     };
   }
 
