@@ -1,6 +1,7 @@
-// Detox configuration for the golden journey (e2e/golden-journey.e2e.js). The native projects
-// come from `expo prebuild` (plugins/with-detox.js); release builds bundle the JS, so no Metro.
-// CI drives it through e2e/react-native/run-journey.sh at the repository root.
+// Detox configuration for the golden journey (e2e/golden-journey.e2e.js) and the SDK Core
+// conformance spec (e2e/sdk-core-conformance.e2e.js). The native projects come from
+// `expo prebuild` (plugins/with-detox.js); release builds bundle the JS, so no Metro. CI drives
+// them through e2e/react-native/run-journey.sh and run-sdk-core.sh at the repository root.
 
 /** @type {Detox.DetoxConfig} */
 module.exports = {
@@ -11,9 +12,10 @@ module.exports = {
   session: {
     // 0 stops the `currentStatus` query Detox sends when a request is slow (10 s by default).
     // Both specs disable synchronization once the app has launched, so past launch the query
-    // reports nothing useful, and on the iOS simulator it has frozen the app's main and JS
-    // threads while the SDK churns timers and WebViews: the pending request then never answers
-    // and the test dies at Jest's timeout. The cost: a hung launch no longer names what's busy.
+    // reports nothing useful. On the iOS simulator, the app's main and JS threads froze right
+    // after this query in the conformance runs that hung, while the SDK churns timers and
+    // WebViews; the pending request then never answers and the test dies at Jest's timeout.
+    // The cost: a hung launch no longer names what's busy (`-d 10000` brings the query back).
     debugSynchronization: 0,
   },
   artifacts: {
