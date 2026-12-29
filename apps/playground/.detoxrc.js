@@ -10,9 +10,10 @@ module.exports = {
   },
   session: {
     // 0 stops the `currentStatus` query Detox sends when a request is slow (10 s by default).
-    // Both specs disable synchronization, so the query reports nothing useful, and on the iOS
-    // simulator it can freeze the app's main and JS threads while the SDK churns timers and
-    // WebViews: the pending request then never answers and the test dies at Jest's timeout.
+    // Both specs disable synchronization once the app has launched, so past launch the query
+    // reports nothing useful, and on the iOS simulator it has frozen the app's main and JS
+    // threads while the SDK churns timers and WebViews: the pending request then never answers
+    // and the test dies at Jest's timeout. The cost: a hung launch no longer names what's busy.
     debugSynchronization: 0,
   },
   artifacts: {
